@@ -1,0 +1,63 @@
+#!/usr/bin/env ruby
+require "fileutils"
+require "optparse"
+require "tmpdir"
+
+ROOT = File.expand_path("..", __dir__)
+APP_NAME = "Claude Review.app"
+BUNDLE_ID = "com.github.pusewicz.claude-review"
+LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+
+options = {bin: File.expand_path("~/.local/bin"), apps: File.expand_path("~/Applications"), handler: true}
+OptionParser.new do |o|
+  o.banner = "usage: bin/install [--bin DIR] [--apps DIR] [--no-url-handler]"
+  o.on("--bin DIR", "where the binary goes (default ~/.local/bin)") { |v| options[:bin] = File.expand_path(v) }
+  o.on("--apps DIR", "where the URL handler app goes (default ~/Applications)") { |v| options[:apps] = File.expand_path(v) }
+  o.on("--no-url-handler", "skip the claude-review:// link handler") { options[:handler] = false }
+end.parse!
+
+def run(*command, **options)
+  system(*command, exception: true, **options)
+end
+
+def which(name)
+  ENV.fetch("PATH").split(File::PATH_SEPARATOR).map { |dir| File.join(dir, name) }.find { |path| File.executable?(path) }
+end
+
+binary = File.join(options[:bin], "claude-review")
+FileUtils.mkdir_p(options[:bin])
+Dir.chdir(ROOT) { run("go", "build", "-trimpath", "-o", binary, ".") }
+puts "Installed #{binary}"
+
+if options[:handler]
+  abort "The URL handler needs macOS" unless RUBY_PLATFORM.include?("darwin")
+  rex = which("rex") or abort "rex is not on PATH: install Rex or pass --no-url-handler"
+  path = [options[:bin], File.dirname(rex), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].uniq.join(":")
+  script = File.read(File.join(ROOT, "macos", "url-handler.applescript"))
+    .sub("__PATH__", path)
+    .sub("__BINARY__", binary)
+  app = File.join(options[:apps], APP_NAME)
+  FileUtils.mkdir_p(options[:apps])
+  Dir.mktmpdir do |dir|
+    source = File.join(dir, "handler.applescript")
+    File.write(source, script)
+    FileUtils.rm_rf(app)
+    run("osacompile", "-o", app, source)
+  end
+  plist = File.join(app, "Contents", "Info.plist")
+  run("plutil", "-replace", "CFBundleIdentifier", "-string", BUNDLE_ID, plist)
+  run("plutil", "-replace", "LSUIElement", "-bool", "true", plist)
+  run("plutil", "-replace", "CFBundleURLTypes", "-json", %([{"CFBundleURLName":"Claude Review","CFBundleURLSchemes":["claude-review"]}]), plist)
+  run("codesign", "--force", "--sign", "-", app, out: File::NULL, err: File::NULL)
+  run(LSREGISTER, "-f", app)
+  puts "Installed #{app} for claude-review:// links"
+end
+
+puts <<~TEXT
+
+  Optional setup, see README.md:
+    lazygit (config.yml):  os.editAtLine: claude-review --at {{filename}}:{{line}}
+    delta (git config):    git config --global delta.hyperlinks true
+                           git config --global delta.line-numbers true
+                           git config --global delta.hyperlinks-file-link-format 'claude-review://{path}:{line}'
+TEXT
