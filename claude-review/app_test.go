@@ -114,16 +114,6 @@ func TestSubmitRefusedKeepsComments(t *testing.T) {
 	assertEqual(t, len(h.app.comments), 1)
 }
 
-func TestAtJumpsToFileAndLine(t *testing.T) {
-	app, err := NewApp(AppOptions{Files: ParseDiff(sampleDiff), Ref: "HEAD", Drafts: &memoryDrafts{}, At: &Location{Path: "src/a.c", Line: 11}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertEqual(t, app.focus, FocusDiff)
-	assertEqual(t, app.fileIndex, 0)
-	assertEqual(t, app.cursor, 8)
-}
-
 func TestNJumpsBetweenCommentsAcrossFiles(t *testing.T) {
 	h := newHarness(t, 100, 30,
 		&Comment{Path: "new.txt", From: Key{0, 2}, To: Key{0, 2}, Label: "new.txt:2", Snippet: "+world", Text: "x"},

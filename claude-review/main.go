@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
@@ -13,38 +11,24 @@ import (
 
 type options struct {
 	ref  string
-	at   *Location
-	url  string
 	help bool
 }
 
-var locationPattern = regexp.MustCompile(`^(.*?)(?::(\d*))?$`)
-
 func parseArgs(args []string) (options, error) {
 	parsed := options{ref: "HEAD"}
-	for i := 0; i < len(args); i++ {
-		switch args[i] {
-		case "--at":
-			if i+1 >= len(args) {
-				return parsed, fmt.Errorf("--at needs PATH:LINE")
-			}
-			i++
-			m := locationPattern.FindStringSubmatch(args[i])
-			line := 1
-			if m[2] != "" {
-				line, _ = strconv.Atoi(m[2])
-			}
-			parsed.at = &Location{Path: m[1], Line: line}
-		case "--url":
-			if i+1 >= len(args) {
-				return parsed, fmt.Errorf("--url needs a claude-review:// link")
-			}
-			i++
-			parsed.url = args[i]
-		case "-h", "--help":
+	refs := 0
+	for _, arg := range args {
+		switch {
+		case arg == "-h" || arg == "--help":
 			parsed.help = true
+		case strings.HasPrefix(arg, "-"):
+			return parsed, fmt.Errorf("unknown option %s", arg)
 		default:
-			parsed.ref = args[i]
+			refs++
+			if refs > 1 {
+				return parsed, fmt.Errorf("give one REF at most")
+			}
+			parsed.ref = arg
 		}
 	}
 	return parsed, nil
@@ -56,12 +40,8 @@ func run(args []string) error {
 		return err
 	}
 	if parsed.help {
-		fmt.Println("usage: claude-review [REF] [--at PATH:LINE]")
-		fmt.Println("       claude-review --url claude-review://PATH:LINE")
+		fmt.Println("usage: claude-review [REF]")
 		return nil
-	}
-	if parsed.url != "" {
-		return openURL(parsed.url)
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -70,12 +50,6 @@ func run(args []string) error {
 	repo, err := OpenRepo(cwd, parsed.ref)
 	if err != nil {
 		return err
-	}
-	if parsed.at != nil {
-		absolute, err := filepath.Abs(parsed.at.Path)
-		if err == nil {
-			parsed.at.Path = strings.TrimPrefix(absolute, repo.Root+string(filepath.Separator))
-		}
 	}
 	files, err := repo.Files()
 	if err != nil {
@@ -90,7 +64,6 @@ func run(args []string) error {
 		Ref:         parsed.ref,
 		Drafts:      FileDrafts{Path: filepath.Join(gitDir, "claude-review.json")},
 		Highlighter: NewHighlighter(repo.Source),
-		At:          parsed.at,
 		Send: func(text string) error {
 			block, err := TargetBlock(os.Getenv)
 			if err != nil {

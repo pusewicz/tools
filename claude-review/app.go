@@ -133,13 +133,7 @@ type AppOptions struct {
 	Drafts      Drafts
 	Send        func(string) error
 	Highlighter *Highlighter
-	At          *Location
 	Now         func() time.Time
-}
-
-type Location struct {
-	Path string
-	Line int
 }
 
 func NewApp(options AppOptions) (*App, error) {
@@ -166,9 +160,6 @@ func NewApp(options AppOptions) (*App, error) {
 		height:       24,
 	}
 	app.selectFile(0, true)
-	if options.At != nil {
-		app.jumpTo(options.At.Path, options.At.Line)
-	}
 	return app, nil
 }
 
@@ -399,36 +390,6 @@ func (a *App) selectFile(index int, force bool) {
 	a.diffScroll = 0
 	if a.mode == ModeVisual {
 		a.mode = ModeNormal
-	}
-}
-
-func (a *App) jumpTo(path string, line int) {
-	index := -1
-	for i, file := range a.files {
-		if file.Path == path {
-			index = i
-			break
-		}
-	}
-	if index < 0 {
-		a.status = path + " has no changes"
-		return
-	}
-	a.selectFile(index, true)
-	a.focus = FocusDiff
-	best, bestDistance := noRow, 0
-	for _, i := range a.selectableIndices() {
-		row := a.rows()[i]
-		if row.New == 0 {
-			continue
-		}
-		distance := abs(row.New - line)
-		if best == noRow || distance < bestDistance {
-			best, bestDistance = i, distance
-		}
-	}
-	if best != noRow {
-		a.cursor = best
 	}
 }
 

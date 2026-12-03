@@ -42,14 +42,10 @@ func TargetBlock(env func(string) string) (string, error) {
 	if me == "" {
 		return "", fmt.Errorf("REX_BLOCK not set: run inside Rex or set CLAUDE_REX_BLOCK")
 	}
-	origin := env("CLAUDE_REVIEW_ORIGIN")
-	if origin == "" {
-		origin = me
-	}
 	var inspected struct {
 		Block rexBlock `json:"block"`
 	}
-	if err := rexJSON(&inspected, "block", "inspect", origin); err != nil {
+	if err := rexJSON(&inspected, "block", "inspect", me); err != nil {
 		return "", err
 	}
 	var listed struct {
@@ -60,7 +56,7 @@ func TargetBlock(env func(string) string) (string, error) {
 	}
 	var others, siblings []rexBlock
 	for _, block := range listed.Blocks {
-		if block.BlockID == me || block.BlockID == origin {
+		if block.BlockID == me {
 			continue
 		}
 		others = append(others, block)

@@ -227,40 +227,19 @@ func TestHighlighterFallsBack(t *testing.T) {
 }
 
 func TestParseArgs(t *testing.T) {
-	parsed, err := parseArgs([]string{"main", "--at", "src/a.c:12"})
+	parsed, err := parseArgs([]string{"main"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertEqual(t, parsed.ref, "main")
-	assertEqual(t, *parsed.at, Location{Path: "src/a.c", Line: 12})
-	parsed, _ = parseArgs([]string{"--at", "x"})
+	parsed, _ = parseArgs(nil)
 	assertEqual(t, parsed.ref, "HEAD")
-	assertEqual(t, *parsed.at, Location{Path: "x", Line: 1})
-}
-
-func TestParseReviewURL(t *testing.T) {
-	location, err := ParseReviewURL("claude-review:///Users/me/My%20Repo/src/a.c:42")
-	if err != nil {
-		t.Fatal(err)
+	parsed, _ = parseArgs([]string{"--help"})
+	assertEqual(t, parsed.help, true)
+	if _, err := parseArgs([]string{"a", "b"}); err == nil {
+		t.Fatal("two refs accepted")
 	}
-	assertEqual(t, location, Location{Path: "/Users/me/My Repo/src/a.c", Line: 42})
-	location, err = ParseReviewURL("claude-review:///tmp/x.go:")
-	if err != nil {
-		t.Fatal(err)
+	if _, err := parseArgs([]string{"--at"}); err == nil {
+		t.Fatal("unknown option accepted")
 	}
-	assertEqual(t, location, Location{Path: "/tmp/x.go", Line: 1})
-	if _, err := ParseReviewURL("claude-comment:///tmp/x.go:1"); err == nil {
-		t.Fatal("wrong scheme accepted")
-	}
-	if _, err := ParseReviewURL("claude-review://relative/x.go:1"); err == nil {
-		t.Fatal("relative path accepted")
-	}
-}
-
-func TestParseArgsURL(t *testing.T) {
-	parsed, err := parseArgs([]string{"--url", "claude-review:///a:1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertEqual(t, parsed.url, "claude-review:///a:1")
 }
