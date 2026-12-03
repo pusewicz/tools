@@ -5,7 +5,7 @@ require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
 APP_NAME = "Claude Review.app"
-BUNDLE_ID = "com.github.pusewicz.claude-review"
+BUNDLE_ID = "com.layer22.claude-review"
 LSREGISTER = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
 
 options = {bin: File.expand_path("~/.local/bin"), apps: File.expand_path("~/Applications"), handler: true}
