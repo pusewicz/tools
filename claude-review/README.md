@@ -82,6 +82,27 @@ git config --global delta.hyperlinks-file-link-format 'claude-review://{path}:{l
 
 Rex asks before it opens a link to another app the first time.
 
+#### How a link opens the review
+
+1. delta makes each line number a link, such as
+   `claude-review:///path/to/repo/src/main.c:23`.
+2. You Cmd-click it in Rex. Rex does not handle the `claude-review://`
+   scheme, so it gives the link to macOS.
+3. macOS gives the link to `Claude Review.app`, which registers that scheme.
+   The app is a short AppleScript that runs `claude-review --url <link>` in
+   the background.
+4. `claude-review --url` reads the path and the line, finds the file's git
+   repository, and asks Rex which pane has focus: the one you clicked in. It
+   splits that pane and runs `claude-review --at <file>:<line>` in the new
+   pane. It also tells the new pane which pane you clicked in, so the review
+   goes to the Claude pane and not back to the diff.
+5. The review opens on that line. The split closes when you quit.
+
+macOS opens a custom scheme only through an app that registers it, so a
+command-line tool cannot do it alone. The app holds no logic: it passes the
+link to the binary. `bin/install` puts it in `~/Applications`, and it has no
+window or Dock icon.
+
 ## Develop
 
 ```sh
