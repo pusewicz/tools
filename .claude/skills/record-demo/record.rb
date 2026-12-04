@@ -329,10 +329,24 @@ class Terminal
     created = JSON.parse(run!("rex", "new", "claude-review-demo-#{Process.pid}", "--json"))
     session = created.fetch("session_id")
     window = JSON.parse(run!("rex", "window", "new", "review", "-s", session, "-c", repo,
-                             "--shell=none", "--env", "COLORTERM=truecolor", "--json", "--", BINARY))
+                             "--shell=none", "--env", "COLORTERM=truecolor", "--json", "--",
+                             "sh", "-c", 'read _; stty size; read _; exec "$0"', BINARY))
     terminal = new(session, window.fetch("block_ids").first)
     terminal.resize
+    terminal.launch
     terminal
+  end
+
+  def launch
+    press("enter")
+    expected = "#{ROWS} #{COLS}"
+    deadline = Time.now + 10
+    until (last = run!("rex", "capture", "-s", @session, "-b", @block, "--trim").lines.last.to_s.strip) == expected
+      abort "the pane is #{last.inspect} (rows columns), not #{expected.inspect}" if Time.now > deadline
+
+      pause(0.1)
+    end
+    press("enter")
   end
 
   def initialize(session, block)
