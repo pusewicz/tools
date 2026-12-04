@@ -3,9 +3,15 @@
 
 require "bundler/inline"
 
-gemfile do
+GEMS = proc do
   source "https://rubygems.org"
   gem "cairo", "~> 1.18"
+end
+
+begin
+  gemfile(false, &GEMS)
+rescue Bundler::GemNotFound
+  gemfile(true, &GEMS)
 end
 
 require "fileutils"
