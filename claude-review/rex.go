@@ -34,13 +34,22 @@ func rexRun(args ...string) error {
 	return nil
 }
 
-func TargetBlock(env func(string) string) (string, error) {
+func TargetBlock(env func(string) string, explicit string) (string, error) {
+	if explicit != "" {
+		var inspected struct {
+			Block rexBlock `json:"block"`
+		}
+		if err := rexJSON(&inspected, "block", "inspect", explicit); err != nil {
+			return "", fmt.Errorf("Claude pane %s is gone: %w", explicit, err)
+		}
+		return explicit, nil
+	}
 	if block := env("CLAUDE_REX_BLOCK"); block != "" {
 		return block, nil
 	}
 	me := env("REX_BLOCK")
 	if me == "" {
-		return "", fmt.Errorf("REX_BLOCK not set: run inside Rex or set CLAUDE_REX_BLOCK")
+		return "", fmt.Errorf("REX_BLOCK not set: run inside Rex, use --target, or set CLAUDE_REX_BLOCK")
 	}
 	var inspected struct {
 		Block rexBlock `json:"block"`
@@ -69,7 +78,7 @@ func TargetBlock(env func(string) string) (string, error) {
 		candidates = others
 	}
 	if len(candidates) != 1 {
-		return "", fmt.Errorf("cannot pick the Claude pane (%d candidates): set CLAUDE_REX_BLOCK", len(candidates))
+		return "", fmt.Errorf("cannot pick the Claude pane (%d candidates): use --target or set CLAUDE_REX_BLOCK", len(candidates))
 	}
 	return candidates[0].BlockID, nil
 }

@@ -442,7 +442,7 @@ func longLineHarness(t *testing.T, width int) *harness {
 	long := strings.Repeat("abcdefghij", 20) + "END"
 	diff := "diff --git a/l.txt b/l.txt\n--- a/l.txt\n+++ b/l.txt\n@@ -1 +1 @@\n-x\n+" + long + "\n"
 	h := &harness{t: t, drafts: &memoryDrafts{}, clock: &fakeClock{t: time.Unix(0, 0)}}
-	app, err := NewApp(AppOptions{Files: ParseDiff(diff), Ref: "HEAD", Drafts: h.drafts, Now: h.clock.now})
+	app, err := NewApp(AppOptions{Bases: headOnly, Load: staticLoad(diff), Drafts: h.drafts, Now: h.clock.now})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -525,4 +525,149 @@ func TestPendingKeyIsShownAndAnUnknownSequenceRunsTheKey(t *testing.T) {
 	h.press("g", "j")
 	assertEqual(t, h.app.fileIndex, 1)
 	assertEqual(t, h.app.pending, "")
+}
+
+const branchDiff = `diff --git a/other.go b/other.go
+new file mode 100644
+--- /dev/null
++++ b/other.go
+@@ -0,0 +1 @@
++package other
+diff --git a/src/a.c b/src/a.c
+--- a/src/a.c
++++ b/src/a.c
+@@ -1,3 +1,4 @@
+ one
++TWO
+ three
+ four
+`
+
+func branchHarness(t *testing.T, bases []Base, comments ...*Comment) *harness {
+	t.Helper()
+	h := &harness{t: t, drafts: &memoryDrafts{comments: comments}, clock: &fakeClock{t: time.Unix(0, 0)}}
+	diffs := map[string]string{"HEAD": sampleDiff, "abc1234": branchDiff}
+	app, err := NewApp(AppOptions{
+		Bases:    bases,
+		BaseNote: "no default branch found",
+		Load:     func(ref string) ([]DiffFile, error) { return ParseDiff(diffs[ref]), nil },
+		Drafts:   h.drafts,
+		Send: func(text string) error {
+			h.sent = append(h.sent, text)
+			return nil
+		},
+		Now: h.clock.now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app = app
+	h.resize(100, 30)
+	return h
+}
+
+var twoBases = []Base{{Ref: "HEAD", Label: "HEAD"}, {Ref: "abc1234", Label: "origin/main (merge base abc1234)"}}
+
+func TestBSwitchesBaseAndKeepsTheSelectedFile(t *testing.T) {
+	h := branchHarness(t, twoBases)
+	assertEqual(t, strings.Contains(h.plain()[0], "3 files changed against HEAD"), true)
+	h.press("b")
+	assertEqual(t, len(h.app.files), 2)
+	assertEqual(t, h.app.currentFile().Path, "src/a.c")
+	assertEqual(t, strings.Contains(h.plain()[0], "2 files changed against origin/main (merge base abc1234)"), true)
+	h.press("b")
+	assertEqual(t, len(h.app.files), 3)
+	assertEqual(t, h.app.currentFile().Path, "src/a.c")
+}
+
+func TestBWithOneBaseExplainsWhy(t *testing.T) {
+	h := branchHarness(t, twoBases[:1])
+	h.press("b")
+	assertEqual(t, h.app.status, "No other base: no default branch found")
+	assertEqual(t, len(h.app.files), 3)
+}
+
+func TestCommentsFollowNewLinesAcrossBases(t *testing.T) {
+	h := branchHarness(t, twoBases)
+	h.press("l", "j", "c")
+	h.typeText("deleted")
+	h.press("esc", "j", "c")
+	h.typeText("added")
+	h.press("esc")
+	assertEqual(t, h.app.comments[0].Base, "HEAD")
+	assertEqual(t, h.app.comments[0].From, Key{2, 0})
+	assertEqual(t, h.app.comments[1].From, Key{0, 2})
+	h.press("b")
+	screen := strings.Join(h.plain(), "\n")
+	if !strings.Contains(screen, "src/a.c (deleted, old 2) (lines no longer in the diff)") {
+		t.Fatalf("deleted-line comment from the other base is not detached:\n%s", screen)
+	}
+	assertEqual(t, h.app.commentAt(2), h.app.comments[1])
+	h.press("b")
+	assertEqual(t, h.app.commentAt(2), h.app.comments[0])
+	assertEqual(t, h.app.commentAt(3), h.app.comments[1])
+}
+
+func TestStartOnBranchBaseAndSendNamesIt(t *testing.T) {
+	h := &harness{t: t, drafts: &memoryDrafts{comments: []*Comment{{Label: "General", Text: "hi"}}}, clock: &fakeClock{}}
+	app, err := NewApp(AppOptions{
+		Bases:  twoBases,
+		Start:  1,
+		Load:   func(string) ([]DiffFile, error) { return ParseDiff(branchDiff), nil },
+		Drafts: h.drafts,
+		Send: func(text string) error {
+			h.sent = append(h.sent, text)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app = app
+	h.resize(100, 30)
+	h.press("S", "y")
+	if len(h.sent) != 1 || !strings.Contains(h.sent[0], "against origin/main (merge base abc1234)") {
+		t.Fatalf("sent %q", h.sent)
+	}
+}
+
+func TestSwitchToABaseWithNoChanges(t *testing.T) {
+	bases := []Base{{Ref: "HEAD", Label: "HEAD"}, {Ref: "empty", Label: "origin/main (merge base empty)"}}
+	h := branchHarness(t, bases)
+	h.press("l", "v", "j", "c")
+	h.typeText("keep")
+	h.press("esc", "v", "j")
+	assertEqual(t, h.app.mode, ModeVisual)
+	h.press("b")
+	assertEqual(t, len(h.app.files), 0)
+	assertEqual(t, h.app.mode, ModeNormal)
+	assertEqual(t, h.app.anchor, noRow)
+	assertEqual(t, h.app.cursor, 0)
+	assertEqual(t, h.app.focus, FocusFiles)
+	h.assertFits(100, 30)
+	h.press("j", "l", "c", "v", "G", "n", "}")
+	h.assertFits(100, 30)
+	h.press("b")
+	assertEqual(t, len(h.app.files), 3)
+	assertEqual(t, h.app.currentFile().Path, "src/a.c")
+	h.assertFits(100, 30)
+}
+
+func TestSendLabelsCommentsFromTheOtherBase(t *testing.T) {
+	h := branchHarness(t, twoBases)
+	h.press("l", "j", "c")
+	h.typeText("old")
+	h.press("esc", "b", "l", "j", "c")
+	h.typeText("new")
+	h.press("esc", "S", "y")
+	assertEqual(t, len(h.sent), 1)
+	for _, want := range []string{
+		"against origin/main (merge base abc1234): 2 comments",
+		"## 1. src/a.c (deleted, old 2) (against HEAD)\n",
+		"## 2. src/a.c:2\n",
+	} {
+		if !strings.Contains(h.sent[0], want) {
+			t.Fatalf("message lacks %q:\n%s", want, h.sent[0])
+		}
+	}
 }

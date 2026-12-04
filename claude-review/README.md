@@ -1,6 +1,6 @@
 # claude-review
 
-Review your uncommitted changes in the terminal, comment on lines, and send
+Review your changes in the terminal, comment on lines, and send
 all comments to Claude Code as one message.
 
 It runs in [Rex](https://www.superlogical.com/rex). It sends the review to the
@@ -20,11 +20,24 @@ install it somewhere else.
 ## Use
 
 ```sh
-claude-review [REF]
+claude-review [-b | --branch] [--output FILE | --target BLOCK] [REF]
 ```
 
 It shows the files changed against `REF` (default `HEAD`), including
 untracked files, and their diff. Press `?` for all keys.
+
+Press `b` to show all the changes on the branch: the diff of the working tree
+against the merge base of `HEAD` and the default branch. The default branch is
+`origin/HEAD`, or else the first of `origin/main`, `origin/master`, `main` and
+`master` that exists. Press `b` again to go back to `REF`. `--branch` starts on
+the branch changes, and you cannot give it with `REF`. If `HEAD` is the merge
+base, it starts on `HEAD` instead. This works the same in
+a linked worktree, and each worktree keeps its own draft comments.
+
+Comments on added and unchanged lines stay on their lines when you switch.
+Comments on deleted lines stay on their lines only against the base where you
+wrote them. Against the other base they show at the top of the file, and the
+message to Claude names their base.
 
 | Keys | Action |
 |---|---|
@@ -38,6 +51,7 @@ untracked files, and their diff. Press `?` for all keys.
 | `u` | Undo the last delete |
 | `C` | General comment |
 | `n` `N` | Next or previous comment |
+| `b` | Switch between `REF` and the branch changes |
 | `S`, then `y` | Send all comments to Claude |
 | `q` | Quit and keep the draft comments |
 
@@ -46,12 +60,19 @@ text, `Ctrl-C` asks you to press it again. The mouse works too:
 click, drag to select, Shift-click to extend, double-click to comment, and
 scroll.
 
-Draft comments stay in `.git/claude-review.json` until you send them.
+Draft comments stay in `claude-review.json` in the git directory until you
+send them.
 
-### Target pane
+### Where the review goes
 
-`claude-review` sends to the one other pane in its tab. If there is more than
-one, set `CLAUDE_REX_BLOCK` to the Claude pane's block ID.
+`claude-review` pastes the review into the one other pane in its tab. If
+there is more than one, give the Claude pane's block ID with `--target BLOCK`
+or `CLAUDE_REX_BLOCK`. With `--target`, it keeps the drafts and does not send
+when that pane is gone.
+
+`--output FILE` writes the review to `FILE` instead, in one step, and quits.
+The [diff-review](../diff-review) mod uses it to send the review to the
+Claude session that opened it.
 
 ## Develop
 

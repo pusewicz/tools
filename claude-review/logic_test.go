@@ -72,7 +72,7 @@ func TestReviewMessage(t *testing.T) {
 		{Path: "a.c", From: Key{1, 1}, To: Key{1, 1}, Label: "a.c:1", Snippet: " one", Text: "Rename"},
 		{Label: "General", Text: "Add tests"},
 	}
-	text := ReviewMessage(comments, "HEAD")
+	text := ReviewMessage(comments, Base{Ref: "HEAD", Label: "HEAD"}, nil)
 	for _, want := range []string{"2 comments", "## 1. a.c:1\n```diff\n one\n```\nRename", "## 2. General\nAdd tests"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("message lacks %q:\n%s", want, text)
@@ -151,11 +151,11 @@ func TestRepoFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("new\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	repo, err := OpenRepo(dir, "HEAD")
+	repo, err := OpenRepo(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	files, err := repo.Files()
+	files, err := repo.Files("HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,10 +171,10 @@ func TestRepoFiles(t *testing.T) {
 	if info, err := os.Stat(gitDir); err != nil || !info.IsDir() {
 		t.Fatal(gitDir)
 	}
-	old, ok := repo.Source("a.txt", true)
+	old, ok := repo.Source("HEAD", "a.txt", true)
 	assertEqual(t, ok, true)
 	assertEqual(t, old, "1\n2\n")
-	current, ok := repo.Source("a.txt", false)
+	current, ok := repo.Source("HEAD", "a.txt", false)
 	assertEqual(t, ok, true)
 	assertEqual(t, current, "1\nTWO\n")
 }
@@ -198,8 +198,8 @@ func TestSpliceOverWideCharacter(t *testing.T) {
 const cSource = "int main(void) {\n  /* a\n     b */\n  return 0;\n}\n"
 
 func TestHighlighterColorsKeywordsAndMultilineComments(t *testing.T) {
-	h := NewHighlighter(func(_ string, old bool) (string, bool) { return cSource, !old })
-	first := h.Segments("x.c", false, 1, "int main(void) {")
+	h := NewHighlighter(func(_, _ string, old bool) (string, bool) { return cSource, !old })
+	first := h.Segments("HEAD", "x.c", false, 1, "int main(void) {")
 	if first == nil {
 		t.Fatal("no segments for line 1")
 	}
@@ -210,18 +210,18 @@ func TestHighlighterColorsKeywordsAndMultilineComments(t *testing.T) {
 		}
 	}
 	assertEqual(t, keyword, true)
-	third := h.Segments("x.c", false, 3, "     b */")
+	third := h.Segments("HEAD", "x.c", false, 3, "     b */")
 	if third == nil || third[len(third)-1].FG != tokenColors[chromaComment()] {
 		t.Fatalf("comment continuation not coloured: %#v", third)
 	}
 }
 
 func TestHighlighterFallsBack(t *testing.T) {
-	h := NewHighlighter(func(_ string, old bool) (string, bool) { return cSource, !old })
-	if h.Segments("x.c", false, 4, "  return 1;") != nil {
+	h := NewHighlighter(func(_, _ string, old bool) (string, bool) { return cSource, !old })
+	if h.Segments("HEAD", "x.c", false, 4, "  return 1;") != nil {
 		t.Fatal("mismatched text should fall back")
 	}
-	if h.Segments("x.c", true, 1, "int main(void) {") != nil {
+	if h.Segments("HEAD", "x.c", true, 1, "int main(void) {") != nil {
 		t.Fatal("missing source should fall back")
 	}
 }
@@ -234,6 +234,29 @@ func TestParseArgs(t *testing.T) {
 	assertEqual(t, parsed.ref, "main")
 	parsed, _ = parseArgs(nil)
 	assertEqual(t, parsed.ref, "HEAD")
+	parsed, _ = parseArgs([]string{"-b"})
+	assertEqual(t, parsed.branch, true)
+	assertEqual(t, parsed.ref, "HEAD")
+	if _, err := parseArgs([]string{"--branch", "main"}); err == nil {
+		t.Fatal("REF and --branch accepted together")
+	}
+	parsed, err = parseArgs([]string{"--output", "out.md", "--target=block:1", "main"})
+	if err == nil {
+		t.Fatal("--output and --target accepted together")
+	}
+	parsed, err = parseArgs([]string{"--output", "out.md", "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, parsed.output, "out.md")
+	assertEqual(t, parsed.ref, "main")
+	parsed, _ = parseArgs([]string{"--target=block:1"})
+	assertEqual(t, parsed.target, "block:1")
+	for _, bad := range [][]string{{"--output"}, {"--target="}} {
+		if _, err := parseArgs(bad); err == nil {
+			t.Fatalf("%v accepted", bad)
+		}
+	}
 	parsed, _ = parseArgs([]string{"--help"})
 	assertEqual(t, parsed.help, true)
 	if _, err := parseArgs([]string{"a", "b"}); err == nil {
@@ -241,5 +264,121 @@ func TestParseArgs(t *testing.T) {
 	}
 	if _, err := parseArgs([]string{"--at"}); err == nil {
 		t.Fatal("unknown option accepted")
+	}
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBranchBaseInALinkedWorktree(t *testing.T) {
+	root := t.TempDir()
+	origin := filepath.Join(root, "origin")
+	work := filepath.Join(root, "work")
+	tree := filepath.Join(root, "tree")
+	git(t, root, "init", "-q", "-b", "main", origin)
+	writeFile(t, filepath.Join(origin, "a.txt"), "1\n2\n")
+	git(t, origin, "add", ".")
+	git(t, origin, "commit", "-qm", "init")
+	git(t, root, "clone", "-q", origin, work)
+	git(t, work, "worktree", "add", "-q", "-b", "feature", tree)
+	writeFile(t, filepath.Join(tree, "a.txt"), "1\nTWO\n")
+	git(t, tree, "commit", "-qam", "change")
+	writeFile(t, filepath.Join(tree, "c.txt"), "new\n")
+
+	repo, err := OpenRepo(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := repo.DefaultBranch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, branch, "origin/main")
+	base, err := repo.BranchBase("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(base.Label, "origin/main (merge base ") {
+		t.Fatal(base.Label)
+	}
+	files, err := repo.Files(base.Ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, len(files), 2)
+	assertEqual(t, files[0].Path, "a.txt")
+	assertEqual(t, files[0].Status, StatusModified)
+	assertEqual(t, files[1].Path, "c.txt")
+	assertEqual(t, files[1].Status, StatusUntracked)
+	uncommitted, err := repo.Files("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, len(uncommitted), 1)
+	old, ok := repo.Source(base.Ref, "a.txt", true)
+	assertEqual(t, ok, true)
+	assertEqual(t, old, "1\n2\n")
+	gitDir, err := repo.GitDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mainDir, err := (&Repo{Root: work}).GitDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gitDir == mainDir || !strings.Contains(gitDir, "worktrees") {
+		t.Fatalf("worktree drafts would share %s with %s", gitDir, mainDir)
+	}
+
+	mainRepo, err := OpenRepo(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mainRepo.BranchBase("HEAD"); err == nil {
+		t.Fatal("main checkout got a branch base equal to HEAD")
+	}
+}
+
+func TestDefaultBranchFallsBackToLocalAndFails(t *testing.T) {
+	dir := t.TempDir()
+	git(t, dir, "init", "-q", "-b", "master")
+	writeFile(t, filepath.Join(dir, "a.txt"), "1\n")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-qm", "init")
+	repo, err := OpenRepo(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	branch, err := repo.DefaultBranch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, branch, "master")
+	git(t, dir, "branch", "-qm", "trunk")
+	if _, err := repo.DefaultBranch(); err == nil {
+		t.Fatal("found a default branch in a repository without one")
+	}
+}
+
+func TestWriteOutboxReplacesTheFileWhole(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "review.md")
+	writeFile(t, path, "old review that is longer")
+	if err := WriteOutbox(path, "new"); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertEqual(t, string(data), "new")
+	entries, _ := os.ReadDir(dir)
+	assertEqual(t, len(entries), 1)
+	if err := WriteOutbox(filepath.Join(dir, "missing", "r.md"), "x"); err == nil {
+		t.Fatal("wrote into a missing folder")
 	}
 }
