@@ -27,16 +27,19 @@ untracked files, and their diff. Press `?` for all keys.
 |---|---|
 | `j` `k`, `Ctrl-d` `Ctrl-u`, `gg` `G` | Move |
 | `{` `}`, `[` `]` | Previous or next hunk, file |
+| `zl` `zh`, `zL` `zH` | Scroll long lines sideways |
 | `h` `l`, `Tab` | Go to the files list or the diff |
 | `v` | Select lines |
 | `c` | Comment on the line or selection, or edit the comment there |
 | `dd` | Delete the comment on the line |
+| `u` | Undo the last delete |
 | `C` | General comment |
 | `n` `N` | Next or previous comment |
 | `S`, then `y` | Send all comments to Claude |
 | `q` | Quit and keep the draft comments |
 
-In the comment popup, `Esc` saves and `Ctrl-C` discards. The mouse works too:
+In the comment popup, `Esc` saves and `Ctrl-C` discards. If you changed the
+text, `Ctrl-C` asks you to press it again. The mouse works too:
 click, drag to select, Shift-click to extend, double-click to comment, and
 scroll.
 

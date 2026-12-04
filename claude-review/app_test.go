@@ -75,7 +75,14 @@ func TestCtrlCDiscardsAndEmptyCommentIsDropped(t *testing.T) {
 	h.press("l", "c")
 	h.typeText("nope")
 	h.press("ctrl+c")
+	assertEqual(t, h.app.mode, ModeInsert)
+	if !strings.Contains(strings.Join(h.plain(), "\n"), "Ctrl-C again discards") {
+		t.Fatal("no discard warning")
+	}
+	h.press("ctrl+c")
 	assertEqual(t, len(h.app.comments), 0)
+	assertEqual(t, h.app.mode, ModeNormal)
+	h.press("c", "ctrl+c")
 	assertEqual(t, h.app.mode, ModeNormal)
 	h.press("c", "esc")
 	assertEqual(t, len(h.app.comments), 0)
@@ -371,4 +378,151 @@ func TestQuitSavesDrafts(t *testing.T) {
 		t.Fatal("q should send QuitMsg")
 	}
 	assertEqual(t, h.drafts.saves, 1)
+}
+
+func TestTypingAfterFirstCtrlCKeepsEditing(t *testing.T) {
+	h := newHarness(t, 100, 30)
+	h.press("l", "c")
+	h.typeText("keep")
+	h.press("ctrl+c")
+	h.typeText(" me")
+	h.press("ctrl+c")
+	assertEqual(t, h.app.mode, ModeInsert)
+	h.press("esc")
+	assertEqual(t, h.app.comments[0].Text, "keep me")
+}
+
+func TestDiscardingAnEditKeepsTheSavedText(t *testing.T) {
+	h := newHarness(t, 100, 30)
+	h.press("l", "c")
+	h.typeText("original")
+	h.press("esc", "c")
+	h.typeText(" changed")
+	h.press("ctrl+c", "ctrl+c")
+	assertEqual(t, h.app.mode, ModeNormal)
+	assertEqual(t, h.app.comments[0].Text, "original")
+	assertEqual(t, h.app.status, "Changes discarded")
+}
+
+func TestUndoRestoresADeletedComment(t *testing.T) {
+	h := newHarness(t, 100, 30,
+		&Comment{Path: "src/a.c", From: Key{1, 1}, To: Key{1, 1}, Label: "src/a.c:1", Snippet: " one", Text: "first"},
+		&Comment{Path: "src/a.c", From: Key{0, 11}, To: Key{0, 11}, Label: "src/a.c:11", Snippet: "+t", Text: "second"},
+	)
+	h.press("l", "d", "d")
+	assertEqual(t, len(h.app.comments), 1)
+	if !strings.Contains(h.app.status, "u undo") {
+		t.Fatal(h.app.status)
+	}
+	h.press("u")
+	assertEqual(t, len(h.app.comments), 2)
+	assertEqual(t, h.app.comments[0].Text, "first")
+	assertEqual(t, len(h.drafts.saved), 2)
+	h.press("u")
+	assertEqual(t, h.app.status, "Nothing to undo")
+}
+
+func TestUndoRestoresACommentEmptiedInThePopup(t *testing.T) {
+	h := newHarness(t, 100, 30,
+		&Comment{Path: "src/a.c", From: Key{1, 1}, To: Key{1, 1}, Label: "src/a.c:1", Snippet: " one", Text: "keep"},
+	)
+	h.press("l", "c")
+	for range 4 {
+		h.press("ctrl+h")
+	}
+	h.press("esc")
+	assertEqual(t, len(h.app.comments), 0)
+	h.press("u")
+	assertEqual(t, len(h.app.comments), 1)
+	assertEqual(t, h.app.comments[0].Text, "keep")
+}
+
+func longLineHarness(t *testing.T, width int) *harness {
+	t.Helper()
+	long := strings.Repeat("abcdefghij", 20) + "END"
+	diff := "diff --git a/l.txt b/l.txt\n--- a/l.txt\n+++ b/l.txt\n@@ -1 +1 @@\n-x\n+" + long + "\n"
+	h := &harness{t: t, drafts: &memoryDrafts{}, clock: &fakeClock{t: time.Unix(0, 0)}}
+	app, err := NewApp(AppOptions{Files: ParseDiff(diff), Ref: "HEAD", Drafts: h.drafts, Now: h.clock.now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app = app
+	h.resize(width, 20)
+	return h
+}
+
+func lineWith(lines []string, part string) string {
+	for _, line := range lines {
+		if strings.Contains(line, part) {
+			return line
+		}
+	}
+	return ""
+}
+
+func TestLongLinesShowAnEllipsisAndScrollSideways(t *testing.T) {
+	h := longLineHarness(t, 120)
+	h.press("l")
+	row := lineWith(h.plain(), "+abcdefghij")
+	if !strings.HasSuffix(strings.TrimRight(row, " "), "…") {
+		t.Fatalf("no ellipsis at the cut: %q", row)
+	}
+	h.press("z", "l")
+	assertEqual(t, h.app.hscroll, sideStep)
+	row = lineWith(h.plain(), "    1 +")
+	if !strings.Contains(row, "+…") || strings.Contains(row, "+abcdefghij") {
+		t.Fatalf("not scrolled: %q", row)
+	}
+	h.press("z", "L", "z", "L", "z", "L", "z", "L")
+	if !strings.Contains(strings.Join(h.plain(), "\n"), "END") {
+		t.Fatal("end of the line never shown")
+	}
+	h.press("z", "H", "z", "H", "z", "H", "z", "H", "z", "H", "z", "h")
+	assertEqual(t, h.app.hscroll, 0)
+	h.assertFits(120, 20)
+}
+
+func TestSidewaysWheelScrolls(t *testing.T) {
+	h := longLineHarness(t, 120)
+	h.mouse(tea.MouseWheelMsg{X: 60, Y: 3, Button: tea.MouseWheelRight})
+	assertEqual(t, h.app.hscroll, sideStep)
+	h.mouse(tea.MouseWheelMsg{X: 60, Y: 3, Button: tea.MouseWheelLeft})
+	assertEqual(t, h.app.hscroll, 0)
+}
+
+func TestChangingFileResetsSidewaysScroll(t *testing.T) {
+	h := newHarness(t, 100, 30)
+	h.press("l", "z", "l")
+	assertEqual(t, h.app.hscroll > 0, true)
+	h.press("]")
+	assertEqual(t, h.app.hscroll, 0)
+}
+
+func TestSubmitAndQuitHintsSurviveANarrowScreen(t *testing.T) {
+	h := newHarness(t, 89, 30)
+	for _, keys := range [][]string{nil, {"l"}} {
+		h.press(keys...)
+		status := h.plain()[29]
+		if !strings.Contains(status, "S submit") || !strings.Contains(status, "q quit") {
+			t.Fatalf("hints lost: %q", status)
+		}
+	}
+}
+
+func TestPendingKeyIsShownAndAnUnknownSequenceRunsTheKey(t *testing.T) {
+	h := newHarness(t, 100, 30)
+	h.press("d")
+	if !strings.Contains(h.plain()[29], "d…") {
+		t.Fatalf("pending key not shown: %q", h.plain()[29])
+	}
+	_, cmd := h.app.Update(keyMsg("q"))
+	if cmd == nil {
+		t.Fatal("q after d should still quit")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatal("q after d should send QuitMsg")
+	}
+	h.press("g", "j")
+	assertEqual(t, h.app.fileIndex, 1)
+	assertEqual(t, h.app.pending, "")
 }

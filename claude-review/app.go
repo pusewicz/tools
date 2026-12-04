@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,6 +36,8 @@ const (
 	wheelStep          = 3
 	doubleClickTimeout = 400 * time.Millisecond
 	helpColumn         = 50
+	sideStep           = 8
+	gutterWidth        = 14
 	noRow              = -1
 )
 
@@ -63,6 +66,8 @@ var helpSections = []helpSection{
 		{"} {", "next / previous hunk"},
 		{"] [", "next / previous file"},
 		{"n N", "next / previous comment"},
+		{"zl zh", "scroll right / left"},
+		{"zL zH", "scroll half a screen"},
 		{"h Tab", "go to the files list"},
 	}},
 	{"Comments", []helpEntry{
@@ -70,16 +75,17 @@ var helpSections = []helpSection{
 		{"Esc", "cancel the selection"},
 		{"c", "comment, or edit the comment here"},
 		{"dd", "delete the comment here"},
+		{"u", "undo the last delete"},
 		{"C", "general comment"},
 		{"Esc (popup)", "save the comment"},
-		{"Ctrl-C (popup)", "discard the comment"},
+		{"Ctrl-C (popup)", "discard (twice if changed)"},
 	}},
 	{"Mouse", []helpEntry{
 		{"click", "select a file or line"},
 		{"drag", "select a range of lines"},
 		{"Shift-click", "extend the selection"},
 		{"double-click", "comment on the line"},
-		{"wheel", "scroll"},
+		{"wheel", "scroll, sideways too"},
 	}},
 	{"Review", []helpEntry{
 		{"S", "send all comments to Claude"},
@@ -117,10 +123,16 @@ type App struct {
 	width          int
 	height         int
 	helpScroll     int
+	hscroll        int
 
-	editor      textarea.Model
-	editing     *Comment
-	editingRows []Row
+	lastDeleted      *Comment
+	lastDeletedIndex int
+
+	editor       textarea.Model
+	editing      *Comment
+	editingRows  []Row
+	editingText  string
+	discardArmed bool
 
 	dragFrom      int
 	lastClickRow  int
@@ -238,10 +250,23 @@ func (a *App) normalKey(key string) tea.Cmd {
 		switch sequence {
 		case "gg":
 			a.edge(true)
+			return nil
 		case "dd":
 			a.deleteComment()
+			return nil
+		case "zl":
+			a.scrollSideways(sideStep)
+			return nil
+		case "zh":
+			a.scrollSideways(-sideStep)
+			return nil
+		case "zL":
+			a.scrollSideways(a.codeWidth() / 2)
+			return nil
+		case "zH":
+			a.scrollSideways(-a.codeWidth() / 2)
+			return nil
 		}
-		return nil
 	}
 	switch key {
 	case "q", "ctrl+c":
@@ -276,8 +301,10 @@ func (a *App) normalKey(key string) tea.Cmd {
 		a.move(-a.diffRows())
 	case "G":
 		a.edge(false)
-	case "g", "d":
+	case "g", "d", "z":
 		a.pending = key
+	case "u":
+		a.undoDelete()
 	case "}":
 		a.jumpHunk(1)
 	case "{":
@@ -388,6 +415,7 @@ func (a *App) selectFile(index int, force bool) {
 	}
 	a.anchor = noRow
 	a.diffScroll = 0
+	a.hscroll = 0
 	if a.mode == ModeVisual {
 		a.mode = ModeNormal
 	}
@@ -580,6 +608,8 @@ func (a *App) openEditor(text string) tea.Cmd {
 	editor.SetHeight(editorHeight)
 	editor.SetValue(text)
 	a.editor = editor
+	a.editingText = text
+	a.discardArmed = false
 	a.mode = ModeInsert
 	return a.editor.Focus()
 }
@@ -590,10 +620,20 @@ func (a *App) insertKey(key string, msg tea.KeyPressMsg) tea.Cmd {
 		a.finishComment(strings.TrimSpace(a.editor.Value()))
 		return nil
 	case "ctrl+c":
+		changed := strings.TrimSpace(a.editor.Value()) != strings.TrimSpace(a.editingText)
+		if changed && !a.discardArmed {
+			a.discardArmed = true
+			return nil
+		}
+		if a.commentIndex(a.editing) >= 0 {
+			a.status = "Changes discarded"
+		} else {
+			a.status = "Comment discarded"
+		}
 		a.closeEditor()
-		a.status = "Comment discarded"
 		return nil
 	}
+	a.discardArmed = false
 	return a.forwardToEditor(msg)
 }
 
@@ -611,8 +651,8 @@ func (a *App) finishComment(text string) {
 	index := a.commentIndex(comment)
 	if text == "" {
 		if index >= 0 {
-			a.comments = append(a.comments[:index], a.comments[index+1:]...)
-			a.status = "Comment removed"
+			a.removeComment(index)
+			a.status = "Comment removed  u undo"
 		}
 	} else {
 		comment.Text = text
@@ -637,6 +677,8 @@ func (a *App) commentIndex(comment *Comment) int {
 func (a *App) closeEditor() {
 	a.editing = nil
 	a.editingRows = nil
+	a.editingText = ""
+	a.discardArmed = false
 	a.mode = ModeNormal
 	a.anchor = noRow
 }
@@ -647,10 +689,40 @@ func (a *App) deleteComment() {
 		a.status = "No comment on this line"
 		return
 	}
-	index := a.commentIndex(comment)
-	a.comments = append(a.comments[:index], a.comments[index+1:]...)
+	a.removeComment(a.commentIndex(comment))
 	a.saveDrafts()
-	a.status = "Comment deleted"
+	a.status = "Comment deleted  u undo"
+}
+
+func (a *App) removeComment(index int) {
+	a.lastDeleted = a.comments[index]
+	a.lastDeletedIndex = index
+	a.comments = slices.Delete(a.comments, index, index+1)
+}
+
+func (a *App) undoDelete() {
+	if a.lastDeleted == nil {
+		a.status = "Nothing to undo"
+		return
+	}
+	a.comments = slices.Insert(a.comments, min(a.lastDeletedIndex, len(a.comments)), a.lastDeleted)
+	a.lastDeleted = nil
+	a.saveDrafts()
+	a.status = "Comment restored"
+}
+
+func (a *App) codeWidth() int {
+	return max(a.diffWidth()-gutterWidth, 1)
+}
+
+func (a *App) scrollSideways(delta int) {
+	longest := 0
+	for _, row := range a.rows() {
+		if row.Selectable() {
+			longest = max(longest, ansi.StringWidth(clean(row.Text)))
+		}
+	}
+	a.hscroll = clamp(a.hscroll+delta, 0, max(longest-1, 0))
 }
 
 func (a *App) saveDrafts() {
@@ -713,9 +785,14 @@ func (a *App) handleMouse(msg tea.MouseMsg) {
 		if mouse.Button == tea.MouseWheelUp {
 			delta = -1
 		}
-		if area == FocusFiles {
+		switch {
+		case mouse.Button == tea.MouseWheelLeft:
+			a.scrollSideways(-sideStep)
+		case mouse.Button == tea.MouseWheelRight:
+			a.scrollSideways(sideStep)
+		case area == FocusFiles:
 			a.moveFile(delta)
-		} else {
+		default:
 			a.moveCursor(delta * wheelStep)
 		}
 	case tea.MouseReleaseMsg:
@@ -1048,7 +1125,7 @@ func (a *App) diffPane(height int) []string {
 		case line.row == a.cursor && a.focus == FocusDiff:
 			bg = bgCursor
 		}
-		out[i] = renderLine(a.rowSegments(row, covered[line.row]), width, bg)
+		out[i] = renderLine(a.rowSegments(row, covered[line.row], a.hscroll), width, bg)
 	}
 	return out
 }
@@ -1081,7 +1158,7 @@ func rowBG(row Row) string {
 	return bgNone
 }
 
-func (a *App) rowSegments(row Row, covered bool) []Segment {
+func (a *App) rowSegments(row Row, covered bool, scroll int) []Segment {
 	switch row.Kind {
 	case RowHunk:
 		return []Segment{seg(" ", fgPlain), seg(row.Text, fgHunk)}
@@ -1100,7 +1177,11 @@ func (a *App) rowSegments(row Row, covered bool) []Segment {
 		sign = seg("-", fgDel)
 	}
 	gutter := seg(fmt.Sprintf("%5s %5s ", number(row.Old), number(row.New)), fgDim)
-	return append([]Segment{mark, gutter, sign}, a.codeSegments(row)...)
+	code := a.codeSegments(row)
+	if scroll > 0 {
+		code = append([]Segment{seg(ellipsis, fgDim)}, dropCells(code, scroll+1)...)
+	}
+	return append([]Segment{mark, gutter, sign}, code...)
 }
 
 func number(n int) string {
@@ -1137,7 +1218,7 @@ func (a *App) popupLines() []string {
 	var body []string
 	shown := a.editingRows[:min(len(a.editingRows), popupSnippet)]
 	for _, row := range shown {
-		body = append(body, renderLine(a.rowSegments(row, false), inner, rowBG(row)))
+		body = append(body, renderLine(a.rowSegments(row, false, 0), inner, rowBG(row)))
 	}
 	if hidden := len(a.editingRows) - len(shown); hidden > 0 {
 		body = append(body, renderLine([]Segment{seg(fmt.Sprintf("… %d more lines", hidden), fgDim)}, inner, bgNone))
@@ -1153,7 +1234,11 @@ func (a *App) popupLines() []string {
 		}
 		body = append(body, pad(text, inner))
 	}
-	body = append(body, ruleLine, renderLine([]Segment{seg("Esc save  Ctrl-C discard", fgDim)}, inner, bgNone))
+	footer := seg("Esc save  Ctrl-C discard", fgDim)
+	if a.discardArmed {
+		footer = seg("Unsaved changes: Ctrl-C again discards them, Esc saves", fgComment)
+	}
+	body = append(body, ruleLine, renderLine([]Segment{footer}, inner, bgNone))
 	return framed(" "+truncatePlain(a.editing.Label, width-6)+" ", body, width)
 }
 
@@ -1261,10 +1346,13 @@ func (a *App) statusBar() string {
 		hints = ""
 	default:
 		if a.focus == FocusFiles {
-			hints = "? help  j/k files  l/enter diff  ]/[ next/prev file  C general comment  S submit  q quit"
+			hints = "? help  S submit  q quit  j/k files  l/enter diff  ]/[ next/prev file  C general comment"
 		} else {
-			hints = "? help  j/k ^d/^u gg/G {/} hunks ]/[ files  v select  c comment  dd delete  n/N comments  S submit  q quit"
+			hints = "? help  S submit  q quit  v select  c comment  dd delete  u undo  j/k ^d/^u gg/G  {/} hunks  ]/[ files  n/N comments  zh/zl scroll"
 		}
+	}
+	if a.pending != "" {
+		hints = a.pending + "…  waiting for the next key"
 	}
 	text, color := hints, fgDim
 	if a.status != "" {

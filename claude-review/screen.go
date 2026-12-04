@@ -28,6 +28,7 @@ const (
 	bgDel      = "\x1b[48;2;64;24;28m"
 	tabSpaces  = "    "
 	ellipsisNo = ""
+	ellipsis   = "…"
 )
 
 type Segment struct {
@@ -56,7 +57,7 @@ func renderLine(segments []Segment, width int, bg string) string {
 		body.WriteString(clean(s.Text))
 		body.WriteString(fgEnd)
 	}
-	content := ansi.Truncate(body.String(), width, ellipsisNo)
+	content := ansi.Truncate(body.String(), width, ellipsis)
 	used := ansi.StringWidth(content)
 	return bg + content + bg + strings.Repeat(" ", max(width-used, 0)) + reset
 }
@@ -91,4 +92,30 @@ func overlay(lines []string, box []string, x, y int) {
 		}
 		lines[target] = splice(lines[target], x, row)
 	}
+}
+
+func dropCells(segments []Segment, n int) []Segment {
+	var out []Segment
+	for _, s := range segments {
+		text := clean(s.Text)
+		if n <= 0 {
+			out = append(out, seg(text, s.FG))
+			continue
+		}
+		if width := ansi.StringWidth(text); width <= n {
+			n -= width
+			continue
+		}
+		var kept strings.Builder
+		for _, r := range text {
+			if n > 0 {
+				n -= ansi.StringWidth(string(r))
+				continue
+			}
+			kept.WriteRune(r)
+		}
+		out = append(out, seg(kept.String(), s.FG))
+		n = 0
+	}
+	return out
 }
