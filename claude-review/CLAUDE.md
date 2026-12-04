@@ -39,4 +39,5 @@ render, and assert on the plain screen text (`plain()`, `assertFits()`). Write
 new UI tests through this harness on `sampleDiff`.
 
 When you change keys, update the help table in `app.go` and the key table in
-`README.md`.
+`README.md`. When keys or screens change, record `docs/demo.gif` again with
+the `record-demo` skill.
