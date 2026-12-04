@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
 
 type Comment struct {
 	Path    string `json:"path"`
+	Base    string `json:"base,omitempty"`
 	From    Key    `json:"from"`
 	To      Key    `json:"to"`
 	Label   string `json:"label"`
@@ -65,17 +67,17 @@ func Snippet(rows []Row) string {
 	return strings.Join(lines, "\n")
 }
 
-func ReviewMessage(comments []*Comment, ref string) string {
+func ReviewMessage(comments []*Comment, current Base, bases []Base) string {
 	noun := "comments"
 	if len(comments) == 1 {
 		noun = "comment"
 	}
-	parts := []string{fmt.Sprintf("Code review of the changes against %s: %d %s. Address each one.", ref, len(comments), noun)}
+	parts := []string{fmt.Sprintf("Code review of the changes against %s: %d %s. Address each one.", current.Label, len(comments), noun)}
 	for i, comment := range comments {
 		if comment.General() {
 			parts = append(parts, fmt.Sprintf("## %d. General\n%s", i+1, comment.Text))
 		} else {
-			parts = append(parts, fmt.Sprintf("## %d. %s\n```diff\n%s\n```\n%s", i+1, comment.Label, comment.Snippet, comment.Text))
+			parts = append(parts, fmt.Sprintf("## %d. %s%s\n```diff\n%s\n```\n%s", i+1, comment.Label, otherBase(comment, current, bases), comment.Snippet, comment.Text))
 		}
 	}
 	return strings.Join(parts, "\n\n")
@@ -122,4 +124,32 @@ func (d FileDrafts) Save(comments []*Comment) error {
 		return err
 	}
 	return os.WriteFile(d.Path, append(data, '\n'), 0o644)
+}
+
+func otherBase(comment *Comment, current Base, bases []Base) string {
+	if comment.Base == "" || comment.Base == current.Ref {
+		return ""
+	}
+	for _, base := range bases {
+		if base.Ref == comment.Base {
+			return " (against " + base.Label + ")"
+		}
+	}
+	return " (against " + comment.Base + ")"
+}
+
+func WriteOutbox(path, text string) error {
+	temp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if _, err := temp.WriteString(text); err != nil {
+		temp.Close()
+		return err
+	}
+	if err := temp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), path)
 }

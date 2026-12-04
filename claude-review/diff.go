@@ -29,6 +29,14 @@ func (r Row) Selectable() bool {
 	return r.Kind == RowContext || r.Kind == RowAdd || r.Kind == RowDel
 }
 
+func (k Key) Old() int {
+	return k[0]
+}
+
+func (k Key) New() int {
+	return k[1]
+}
+
 func (r Row) Key() Key {
 	return Key{r.Old, r.New}
 }

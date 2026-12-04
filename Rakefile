@@ -2,6 +2,8 @@ require "rake/clean"
 
 BUILD_DIR = File.expand_path("build", __dir__)
 INSTALL_DIR = File.expand_path(ENV.fetch("INSTALL_DIR", "~/.local/bin"))
+MOD_DIR = File.expand_path("diff-review", __dir__)
+MOD_LINK = File.join(File.expand_path(ENV.fetch("CLAUDE_CONFIG_DIR", "~/.claude")), "skills", "diff-review")
 TOOLS = FileList["*/go.mod"].pathmap("%d")
 
 PROFILES = {
@@ -62,5 +64,38 @@ end
   desc description
   task name => TOOLS.map { "#{it}:#{name}" }
 end
+
+namespace "diff-review" do
+  desc "Validate the diff-review mod"
+  task :lint do
+    sh("claude", "plugin", "validate", "--strict", "diff-review")
+  end
+
+  desc "Run the diff-review mod tests"
+  task :test do
+    sh("claude", "plugin", "test", "diff-review")
+  end
+
+  desc "Link the diff-review mod into Claude Code and install claude-review"
+  task install: "claude-review:install" do
+    if File.symlink?(MOD_LINK)
+      rm(MOD_LINK)
+    elsif File.exist?(MOD_LINK)
+      abort("#{MOD_LINK} exists and is not a link: remove it first")
+    end
+    mkdir_p(File.dirname(MOD_LINK))
+    ln_s(MOD_DIR, MOD_LINK)
+    puts("Start a new Claude Code session, or run /reload-plugins, to load diff-review@skills-dir")
+  end
+
+  desc "Remove the diff-review mod link"
+  task :uninstall do
+    rm(MOD_LINK) if File.symlink?(MOD_LINK) && File.readlink(MOD_LINK) == MOD_DIR
+  end
+end
+
+task install: "diff-review:install"
+task lint: "diff-review:lint"
+task test: "diff-review:test"
 
 task default: %i[lint test dev]

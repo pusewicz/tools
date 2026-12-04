@@ -32,9 +32,10 @@ var tokenColors = map[chroma.TokenType]string{
 	chroma.GenericStrong:     "\x1b[1m",
 }
 
-type Source func(path string, old bool) (string, bool)
+type Source func(ref, path string, old bool) (string, bool)
 
 type highlightKey struct {
+	ref  string
 	path string
 	old  bool
 }
@@ -48,14 +49,21 @@ func NewHighlighter(source Source) *Highlighter {
 	return &Highlighter{source: source, cache: map[highlightKey][][]Segment{}}
 }
 
-func (h *Highlighter) Segments(path string, old bool, number int, text string) []Segment {
+func (h *Highlighter) Reset() {
+	clear(h.cache)
+}
+
+func (h *Highlighter) Segments(ref, path string, old bool, number int, text string) []Segment {
 	if number <= 0 {
 		return nil
 	}
-	key := highlightKey{path, old}
+	if !old {
+		ref = ""
+	}
+	key := highlightKey{ref, path, old}
 	lines, ok := h.cache[key]
 	if !ok {
-		content, found := h.source(path, old)
+		content, found := h.source(ref, path, old)
 		if found {
 			lines = lexLines(path, content)
 		}

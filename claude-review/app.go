@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -89,6 +90,7 @@ var helpSections = []helpSection{
 	}},
 	{"Review", []helpEntry{
 		{"S", "send all comments to Claude"},
+		{"b", "uncommitted / whole branch"},
 		{"q Ctrl-C", "quit, keeping draft comments"},
 		{"?", "show this help"},
 	}},
@@ -102,7 +104,10 @@ type displayLine struct {
 
 type App struct {
 	files       []DiffFile
-	ref         string
+	bases       []Base
+	baseIndex   int
+	baseNote    string
+	load        func(ref string) ([]DiffFile, error)
 	drafts      Drafts
 	comments    []*Comment
 	send        func(string) error
@@ -137,11 +142,18 @@ type App struct {
 	dragFrom      int
 	lastClickRow  int
 	lastClickTime time.Time
+
+	output  string
+	hovered bool
 }
 
 type AppOptions struct {
-	Files       []DiffFile
-	Ref         string
+	Bases       []Base
+	Start       int
+	BaseNote    string
+	Load        func(ref string) ([]DiffFile, error)
+	Status      string
+	Output      string
 	Drafts      Drafts
 	Send        func(string) error
 	Highlighter *Highlighter
@@ -158,8 +170,12 @@ func NewApp(options AppOptions) (*App, error) {
 		now = time.Now
 	}
 	app := &App{
-		files:        options.Files,
-		ref:          options.Ref,
+		bases:        options.Bases,
+		baseIndex:    options.Start,
+		baseNote:     options.BaseNote,
+		load:         options.Load,
+		status:       options.Status,
+		output:       options.Output,
 		drafts:       options.Drafts,
 		comments:     comments,
 		send:         options.Send,
@@ -171,8 +187,51 @@ func NewApp(options AppOptions) (*App, error) {
 		width:        80,
 		height:       24,
 	}
+	files, err := app.load(app.base().Ref)
+	if err != nil {
+		return nil, err
+	}
+	app.files = files
 	app.selectFile(0, true)
 	return app, nil
+}
+
+func (a *App) base() Base {
+	return a.bases[a.baseIndex]
+}
+
+func (a *App) switchBase() {
+	if len(a.bases) < 2 {
+		a.status = "No other base: " + a.baseNote
+		return
+	}
+	next := (a.baseIndex + 1) % len(a.bases)
+	files, err := a.load(a.bases[next].Ref)
+	if err != nil {
+		a.status = "Switching base failed: " + err.Error()
+		return
+	}
+	path := ""
+	if file := a.currentFile(); file != nil {
+		path = file.Path
+	}
+	a.baseIndex = next
+	a.files = files
+	if a.highlighter != nil {
+		a.highlighter.Reset()
+	}
+	a.fileIndex = 0
+	for i, file := range files {
+		if file.Path == path {
+			a.fileIndex = i
+		}
+	}
+	a.filesScroll = 0
+	a.selectFile(a.fileIndex, true)
+	if a.currentFile() == nil {
+		a.focus = FocusFiles
+	}
+	a.status = "Changes against " + a.base().Label
 }
 
 func (a *App) Init() tea.Cmd {
@@ -200,7 +259,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (a *App) View() tea.View {
 	view := tea.NewView(a.Render())
 	view.AltScreen = true
-	view.MouseMode = tea.MouseModeCellMotion
+	view.MouseMode = tea.MouseModeAllMotion
 	return view
 }
 
@@ -325,6 +384,8 @@ func (a *App) normalKey(key string) tea.Cmd {
 		return a.startGeneralComment()
 	case "S":
 		a.askSubmit()
+	case "b":
+		a.switchBase()
 	case "?":
 		a.modeBeforeHelp = a.mode
 		a.mode = ModeHelp
@@ -401,11 +462,8 @@ func (a *App) nextSelectable(from, step int) int {
 }
 
 func (a *App) selectFile(index int, force bool) {
-	if len(a.files) == 0 {
-		return
-	}
-	index = clamp(index, 0, len(a.files)-1)
-	if index == a.fileIndex && !force {
+	index = clamp(index, 0, max(len(a.files)-1, 0))
+	if (index == a.fileIndex || len(a.files) == 0) && !force {
 		return
 	}
 	a.fileIndex = index
@@ -461,7 +519,7 @@ func (a *App) jumpComment(direction int) {
 			if a.files[fi].Path != comment.Path {
 				continue
 			}
-			if row := rowIndex(&a.files[fi], comment.To); row != noRow {
+			if row := rowIndex(&a.files[fi], comment.To, a.sameBase(comment)); row != noRow {
 				places = append(places, place{fi, row})
 			}
 		}
@@ -512,13 +570,32 @@ func (a *App) toggleVisual() {
 	a.anchor = a.cursor
 }
 
-func rowIndex(file *DiffFile, key Key) int {
+func rowIndex(file *DiffFile, key Key, sameBase bool) int {
 	for i, row := range file.Rows {
-		if row.Selectable() && row.Key() == key {
+		if !row.Selectable() {
+			continue
+		}
+		if key.New() > 0 && row.New == key.New() {
+			return i
+		}
+		if key.New() == 0 && sameBase && row.New == 0 && row.Old == key.Old() {
 			return i
 		}
 	}
 	return noRow
+}
+
+func (a *App) commentRange(file *DiffFile, comment *Comment) (int, int) {
+	same := a.sameBase(comment)
+	first, last := rowIndex(file, comment.From, same), rowIndex(file, comment.To, same)
+	if first == noRow || first > last {
+		first = last
+	}
+	return first, last
+}
+
+func (a *App) sameBase(comment *Comment) bool {
+	return comment.Base == "" || comment.Base == a.base().Ref
 }
 
 func (a *App) commentAt(index int) *Comment {
@@ -530,8 +607,8 @@ func (a *App) commentAt(index int) *Comment {
 		if comment.Path != file.Path {
 			continue
 		}
-		first, last := rowIndex(file, comment.From), rowIndex(file, comment.To)
-		if first != noRow && last != noRow && index >= first && index <= last {
+		first, last := a.commentRange(file, comment)
+		if last != noRow && index >= first && index <= last {
 			return comment
 		}
 	}
@@ -561,13 +638,14 @@ func (a *App) startComment() tea.Cmd {
 	}
 	if existing != nil {
 		a.editing = existing
-		a.editingRows = a.selectedRows(rowIndex(file, existing.From), rowIndex(file, existing.To))
+		a.editingRows = a.selectedRows(a.commentRange(file, existing))
 		return a.openEditor(existing.Text)
 	}
 	first, last := a.Selection()
 	picked := a.selectedRows(first, last)
 	a.editing = &Comment{
 		Path:    file.Path,
+		Base:    a.base().Ref,
 		From:    picked[0].Key(),
 		To:      picked[len(picked)-1].Key(),
 		Label:   Label(file.Path, picked),
@@ -746,7 +824,7 @@ func (a *App) confirmKey(key string) tea.Cmd {
 		a.status = "Not submitted"
 		return nil
 	}
-	if err := a.send(ReviewMessage(a.comments, a.ref)); err != nil {
+	if err := a.send(ReviewMessage(a.comments, a.base(), a.bases)); err != nil {
 		a.status = "Submit failed: " + err.Error()
 		return nil
 	}
@@ -777,6 +855,10 @@ func (a *App) handleMouse(msg tea.MouseMsg) {
 	}
 	if a.mode == ModeInsert || a.mode == ModeConfirm {
 		return
+	}
+	if _, ok := msg.(tea.MouseMotionMsg); ok {
+		x, width := a.outputBadge()
+		a.hovered = width > 0 && mouse.Y == 0 && mouse.X >= x && mouse.X < x+width
 	}
 	area, offset := a.hit(mouse.X, mouse.Y)
 	switch msg.(type) {
@@ -972,14 +1054,39 @@ func (a *App) Render() string {
 	if box != nil {
 		x := max((a.width-ansi.StringWidth(box[0]))/2, 0)
 		overlay(lines, box, x, max((a.height-len(box))/2, 1))
+	} else if a.hovered {
+		tip := truncatePlain(" "+a.output+" ", a.width)
+		x, width := a.outputBadge()
+		overlay(lines, []string{renderLine([]Segment{seg(tip, fgTitle)}, ansi.StringWidth(tip), bgCursor)}, clamp(x+width-ansi.StringWidth(tip), 0, a.width), 1)
 	}
 	return strings.Join(lines, "\n")
 }
 
 func (a *App) header() string {
 	text := fmt.Sprintf(" claude-review  %d files changed against %s  %d draft %s",
-		len(a.files), a.ref, len(a.comments), plural(len(a.comments), "comment"))
-	return renderLine([]Segment{seg(text, fgTitle)}, a.width, bgBar)
+		len(a.files), a.base().Label, len(a.comments), plural(len(a.comments), "comment"))
+	x, width := a.outputBadge()
+	if width == 0 {
+		return renderLine([]Segment{seg(text, fgTitle)}, a.width, bgBar)
+	}
+	left := renderLine([]Segment{seg(truncatePlain(text, x), fgTitle)}, x, bgBar)
+	return left + renderLine([]Segment{seg(outputBadgeText(a.output), fgKey)}, width, bgBar)
+}
+
+func outputBadgeText(path string) string {
+	id := []rune(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+	return " → " + string(id[max(len(id)-7, 0):]) + " "
+}
+
+func (a *App) outputBadge() (int, int) {
+	if a.output == "" {
+		return 0, 0
+	}
+	width := ansi.StringWidth(outputBadgeText(a.output))
+	if a.width < width+20 {
+		return 0, 0
+	}
+	return a.width - width, width
 }
 
 func (a *App) filesPane(height int) []string {
@@ -1047,7 +1154,7 @@ func (a *App) displayLines() []displayLine {
 		if comment.Path != file.Path {
 			continue
 		}
-		if last := rowIndex(file, comment.To); last != noRow {
+		if last := rowIndex(file, comment.To, a.sameBase(comment)); last != noRow {
 			anchored[last] = append(anchored[last], comment)
 		} else {
 			lines = append(lines, commentLines(comment, noRow, true)...)
@@ -1137,8 +1244,8 @@ func (a *App) coveredRows() map[int]bool {
 		if comment.Path != file.Path {
 			continue
 		}
-		first, last := rowIndex(file, comment.From), rowIndex(file, comment.To)
-		if first == noRow || last == noRow {
+		first, last := a.commentRange(file, comment)
+		if last == noRow {
 			continue
 		}
 		for i := first; i <= last; i++ {
@@ -1198,7 +1305,7 @@ func (a *App) codeSegments(row Row) []Segment {
 		if row.Kind == RowDel {
 			old, line = true, row.Old
 		}
-		if found := a.highlighter.Segments(file.Path, old, line, row.Text); found != nil {
+		if found := a.highlighter.Segments(a.base().Ref, file.Path, old, line, row.Text); found != nil {
 			return found
 		}
 	}
@@ -1346,9 +1453,9 @@ func (a *App) statusBar() string {
 		hints = ""
 	default:
 		if a.focus == FocusFiles {
-			hints = "? help  S submit  q quit  j/k files  l/enter diff  ]/[ next/prev file  C general comment"
+			hints = "? help  S submit  b base  q quit  j/k files  l/enter diff  ]/[ next/prev file  C general comment"
 		} else {
-			hints = "? help  S submit  q quit  v select  c comment  dd delete  u undo  j/k ^d/^u gg/G  {/} hunks  ]/[ files  n/N comments  zh/zl scroll"
+			hints = "? help  S submit  b base  q quit  v select  c comment  dd delete  u undo  j/k ^d/^u gg/G  {/} hunks  ]/[ files  n/N comments  zh/zl scroll"
 		}
 	}
 	if a.pending != "" {

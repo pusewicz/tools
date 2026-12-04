@@ -38,6 +38,12 @@ index 4444444..5555555 100644
 Binary files a/img.png and b/img.png differ
 `
 
+var headOnly = []Base{{Ref: "HEAD", Label: "HEAD"}}
+
+func staticLoad(diff string) func(string) ([]DiffFile, error) {
+	return func(string) ([]DiffFile, error) { return ParseDiff(diff), nil }
+}
+
 type memoryDrafts struct {
 	comments []*Comment
 	saved    []*Comment
@@ -74,8 +80,8 @@ func newHarness(t *testing.T, width, height int, comments ...*Comment) *harness 
 	t.Helper()
 	h := &harness{t: t, drafts: &memoryDrafts{comments: comments}, clock: &fakeClock{t: time.Unix(1_000_000, 0)}}
 	app, err := NewApp(AppOptions{
-		Files:  ParseDiff(sampleDiff),
-		Ref:    "HEAD",
+		Bases:  headOnly,
+		Load:   staticLoad(sampleDiff),
 		Drafts: h.drafts,
 		Send: func(text string) error {
 			h.sent = append(h.sent, text)
