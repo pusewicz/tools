@@ -68,7 +68,7 @@ end
 namespace "diff-review" do
   desc "Validate the diff-review mod"
   task :lint do
-    sh("claude", "plugin", "validate", "diff-review")
+    sh("claude", "plugin", "validate", "--strict", "diff-review")
   end
 
   desc "Run the diff-review mod tests"
@@ -95,5 +95,7 @@ namespace "diff-review" do
 end
 
 task install: "diff-review:install"
+task lint: "diff-review:lint"
+task test: "diff-review:test"
 
 task default: %i[lint test dev]

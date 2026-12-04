@@ -34,5 +34,5 @@ stops loading while you have a branch checked out that does not contain
 ## Develop
 
 Run `rake` to lint, test and build every tool for development. Builds go to
-`build/`. The mod needs the `claude` CLI:
-`rake diff-review:lint diff-review:test`.
+`build/`. `rake lint` and `rake test` also check the mod, so they need the
+`claude` CLI. CI pins its version in `.github/workflows/ci.yml`.
