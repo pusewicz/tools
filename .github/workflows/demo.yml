@@ -41,7 +41,7 @@ jobs:
       - name: Install Rex
         run: |
           curl -fsSL https://pkgs.superlogical.com/rex/install.sh | sudo sh -s -- --tarball --channel stable
-          rex --version
+          rex version
           rex terminfo setup
           rex terminfo status
       - uses: actions/cache@v6
