@@ -8,11 +8,14 @@ other pane in the same tab, which must run Claude Code.
 
 ## Install
 
-Needs Go 1.27 or later.
+Needs Go 1.27 or later. From the repository root:
 
 ```sh
-go build -o ~/.local/bin/claude-review .
+rake claude-review:install
 ```
+
+This installs the release build into `~/.local/bin`. Set `INSTALL_DIR` to
+install it somewhere else.
 
 ## Use
 
@@ -53,5 +56,8 @@ one, set `CLAUDE_REX_BLOCK` to the Claude pane's block ID.
 ## Develop
 
 ```sh
-go test ./...
+rake claude-review:test
+rake claude-review:dev
 ```
+
+`rake -T` lists all tasks.
