@@ -27,9 +27,8 @@ class ScreenPainter
     @background = background
     @foreground = foreground
     @antialias = antialias ? Cairo::Antialias::DEFAULT : Cairo::Antialias::NONE
-    @fonts = [fonts, fallback_fonts].map do |paths|
-      paths.transform_values { |path| [Cairo::FreeTypeFontFace.new(path), coverage(path)] }
-    end
+    @fonts = [load_fonts(fonts)]
+    @fallback_fonts = fallback_fonts
     @line = [(font_size * scale * 0.075).round, 1].max
     @line += 1 if @line.odd? != @cell_width.odd?
   end
@@ -203,12 +202,29 @@ class ScreenPainter
     context.show_text(cell.char)
   end
 
+  def load_fonts(paths)
+    paths.transform_values { |path| [Cairo::FreeTypeFontFace.new(path), coverage(path)] }
+  end
+
   def face(name, code)
+    found = covering_face(name, code)
+    return found if found
+
+    if @fallback_fonts
+      @fonts << load_fonts(@fallback_fonts.call)
+      @fallback_fonts = nil
+      found = covering_face(name, code)
+      return found if found
+    end
+    raise ArgumentError, format("no font has U+%04X", code)
+  end
+
+  def covering_face(name, code)
     @fonts.each do |faces|
       font_face, ranges = faces.fetch(name)
       return font_face if ranges.any? { |range| range.cover?(code) }
     end
-    @fonts.first.fetch(name).first
+    nil
   end
 
   def face_name(cell)

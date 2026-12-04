@@ -55,8 +55,11 @@ Files:
 1. Builds `build/dev/claude-review` with `rake claude-review:dev`.
 2. Creates the `shop-api` git repository from `BASE_FILES` (committed) and
    `CHANGED_FILES` (working tree, including one untracked file).
-3. Starts claude-review in a new detached Rex session, resizes the terminal
-   to `COLS` x `ROWS` through `com.superlogical.terminal.resize`, and plays
+3. Opens a new detached Rex session, resizes the pane to `COLS` x `ROWS`
+   through `com.superlogical.terminal.resize`, and checks the size with
+   `stty size` in the pane before it starts claude-review there, so the app
+   never draws at the old size. It waits for the header, checks that the
+   capture has 24-bit colors, and plays
    `STORY` with `rex send` and `rex send-key`. After each step it waits until
    `rex capture --format=vt` stops changing. It aborts if the terminal is
    not `COLS` x `ROWS`, or if a step's `expect` text is not on the screen.
@@ -72,6 +75,15 @@ Files:
    diffing, no scaling), then optimizes it with `gifsicle -O3`. Do not use lossy optimizers
    (`gifsicle --lossy`, ImageOptim with lossy minification on): they leave
    stray pixels around the text.
+
+## CI
+
+`.github/workflows/demo.yml` runs the same script on Ubuntu, with the Rex
+binary from the stable channel and Envy Code R checked against the Homebrew
+cask checksum. Pull requests upload the GIF and the frames as the `demo`
+artifact; `main` deploys the GIF to Pages. The frames from CI match the local
+ones byte for byte. The GIF bytes differ a little, because Ubuntu has another
+cairo and FreeType.
 
 ## Features the demo shows
 
