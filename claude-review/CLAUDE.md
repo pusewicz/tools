@@ -19,8 +19,11 @@ Data flow:
   A comment on a deleted row matches only in the base it was written in
   (`Comment.Base`).
 - `app.go` holds all UI state in one `App` model: modes (normal, visual,
-  insert, confirm, help), focus (files or diff), key and mouse handling, and
-  rendering. `Render()` builds the screen as a string. `View()` wraps it.
+  insert, confirm, help, search), focus (files or diff), key and mouse
+  handling, and rendering. `Render()` builds the screen as a string. `View()` wraps it.
+- `search.go` has the `/` prompt, `n`/`N` and match highlighting. A search
+  covers the selectable rows of every file. While the user types, the view
+  moves to the first match; `searchView` restores it on Esc.
 - `screen.go` has low-level line rendering on `Segment`s. `highlight.go`
   colors code with Chroma, from the full old or new file source.
 - `review.go` builds the message (`ReviewMessage`) and stores drafts through

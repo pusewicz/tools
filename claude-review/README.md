@@ -42,7 +42,7 @@ message to Claude names their base.
 | Keys | Action |
 |---|---|
 | `j` `k`, `Ctrl-d` `Ctrl-u`, `gg` `G` | Move |
-| `{` `}`, `[` `]` | Previous or next hunk, file |
+| `{` `}`, `[f` `]f` | Previous or next hunk, file |
 | `zl` `zh`, `zL` `zH` | Scroll long lines sideways |
 | `h` `l`, `Tab` | Go to the files list or the diff |
 | `v` | Select lines |
@@ -50,10 +50,19 @@ message to Claude names their base.
 | `dd` | Delete the comment on the line |
 | `u` | Undo the last delete |
 | `C` | General comment |
-| `n` `N` | Next or previous comment |
+| `[c` `]c` | Previous or next comment |
+| `/` | Search all files |
+| `n` `N` | Next or previous match |
 | `b` | Switch between `REF` and the branch changes |
 | `S`, then `y` | Send all comments to Claude |
 | `q` | Quit and keep the draft comments |
+
+Search works as in vim, with `incsearch` and `hlsearch` on. Type a pattern
+after `/`, then `Enter` jumps to the next matching line, or `Esc` cancels.
+An empty pattern repeats the last one, and `↑` `↓` go through earlier
+patterns. The pattern is a case-sensitive Go regular expression; if it is not
+valid, it matches as plain text. `n` and `N` wrap around the end of the
+changes. `Esc` hides the highlighted matches until the next `n`, `N` or `/`.
 
 In the comment popup, `Esc` saves and `Ctrl-C` discards. If you changed the
 text, `Ctrl-C` asks you to press it again. The mouse works too:
