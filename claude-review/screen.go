@@ -26,6 +26,10 @@ const (
 	bgBar      = "\x1b[48;5;236m"
 	bgAdd      = "\x1b[48;2;24;52;30m"
 	bgDel      = "\x1b[48;2;64;24;28m"
+	bgMatch    = "\x1b[48;5;178m"
+	bgPrompt   = "\x1b[48;5;250m"
+	bgEnd      = "\x1b[49m"
+	fgMatch    = "\x1b[30m"
 	tabSpaces  = "    "
 	ellipsisNo = ""
 	ellipsis   = "…"
@@ -34,6 +38,7 @@ const (
 type Segment struct {
 	Text string
 	FG   string
+	BG   string
 }
 
 func seg(text, fg string) Segment {
@@ -53,9 +58,13 @@ func clean(text string) string {
 func renderLine(segments []Segment, width int, bg string) string {
 	var body strings.Builder
 	for _, s := range segments {
+		body.WriteString(s.BG)
 		body.WriteString(s.FG)
 		body.WriteString(clean(s.Text))
 		body.WriteString(fgEnd)
+		if s.BG != "" {
+			body.WriteString(bgEnd + bg)
+		}
 	}
 	content := ansi.Truncate(body.String(), width, ellipsis)
 	used := ansi.StringWidth(content)
@@ -99,7 +108,7 @@ func dropCells(segments []Segment, n int) []Segment {
 	for _, s := range segments {
 		text := clean(s.Text)
 		if n <= 0 {
-			out = append(out, seg(text, s.FG))
+			out = append(out, Segment{Text: text, FG: s.FG, BG: s.BG})
 			continue
 		}
 		if width := ansi.StringWidth(text); width <= n {
@@ -114,7 +123,7 @@ func dropCells(segments []Segment, n int) []Segment {
 			}
 			kept.WriteRune(r)
 		}
-		out = append(out, seg(kept.String(), s.FG))
+		out = append(out, Segment{Text: kept.String(), FG: s.FG, BG: s.BG})
 		n = 0
 	}
 	return out

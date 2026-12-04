@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ const (
 	ModeInsert
 	ModeConfirm
 	ModeHelp
+	ModeSearch
 )
 
 type Focus int
@@ -57,7 +59,8 @@ var helpSections = []helpSection{
 		{"j k ↓ ↑", "next / previous file"},
 		{"gg G", "first / last file"},
 		{"l Enter Tab", "go to the diff"},
-		{"] [", "next / previous file"},
+		{"]f [f", "next / previous file"},
+		{"/", "search all files"},
 	}},
 	{"Diff", []helpEntry{
 		{"j k ↓ ↑", "next / previous line"},
@@ -65,11 +68,18 @@ var helpSections = []helpSection{
 		{"Ctrl-f Ctrl-b", "page down / up"},
 		{"gg G", "first / last line"},
 		{"} {", "next / previous hunk"},
-		{"] [", "next / previous file"},
-		{"n N", "next / previous comment"},
+		{"]f [f", "next / previous file"},
+		{"]c [c", "next / previous comment"},
 		{"zl zh", "scroll right / left"},
 		{"zL zH", "scroll half a screen"},
 		{"h Tab", "go to the files list"},
+	}},
+	{"Search", []helpEntry{
+		{"/", "search all files (Go regexp)"},
+		{"Enter Esc", "jump / cancel"},
+		{"↑ ↓", "search history"},
+		{"n N", "next / previous match"},
+		{"Esc", "hide the matches"},
 	}},
 	{"Comments", []helpEntry{
 		{"v V", "select a range of lines"},
@@ -145,6 +155,15 @@ type App struct {
 
 	output  string
 	hovered bool
+
+	searchFrom    searchView
+	searchInput   string
+	inputRe       *regexp.Regexp
+	lastPattern   string
+	lastRe        *regexp.Regexp
+	highlight     bool
+	searchHistory []string
+	historyIndex  int
 }
 
 type AppOptions struct {
@@ -252,6 +271,11 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.MouseMsg:
 		a.handleMouse(msg)
 		return a, nil
+	case tea.PasteMsg:
+		if a.mode == ModeSearch {
+			a.pasteSearch(msg.Content)
+			return a, nil
+		}
 	}
 	return a, a.forwardToEditor(msg)
 }
@@ -298,6 +322,9 @@ func (a *App) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	case ModeHelp:
 		a.helpKey(key)
 		return nil
+	case ModeSearch:
+		a.searchKey(key, msg)
+		return nil
 	}
 	return a.normalKey(key)
 }
@@ -325,6 +352,18 @@ func (a *App) normalKey(key string) tea.Cmd {
 		case "zH":
 			a.scrollSideways(-a.codeWidth() / 2)
 			return nil
+		case "]f":
+			a.selectFile(a.fileIndex+1, false)
+			return nil
+		case "[f":
+			a.selectFile(a.fileIndex-1, false)
+			return nil
+		case "]c":
+			a.jumpComment(1)
+			return nil
+		case "[c":
+			a.jumpComment(-1)
+			return nil
 		}
 	}
 	switch key {
@@ -334,6 +373,7 @@ func (a *App) normalKey(key string) tea.Cmd {
 	case "esc":
 		a.anchor = noRow
 		a.mode = ModeNormal
+		a.highlight = false
 	case "tab":
 		if a.focus == FocusFiles {
 			a.focus = FocusDiff
@@ -360,7 +400,7 @@ func (a *App) normalKey(key string) tea.Cmd {
 		a.move(-a.diffRows())
 	case "G":
 		a.edge(false)
-	case "g", "d", "z":
+	case "g", "d", "z", "]", "[":
 		a.pending = key
 	case "u":
 		a.undoDelete()
@@ -368,14 +408,12 @@ func (a *App) normalKey(key string) tea.Cmd {
 		a.jumpHunk(1)
 	case "{":
 		a.jumpHunk(-1)
-	case "]":
-		a.selectFile(a.fileIndex+1, false)
-	case "[":
-		a.selectFile(a.fileIndex-1, false)
+	case "/":
+		a.startSearch()
 	case "n":
-		a.jumpComment(1)
+		a.repeatSearch(true)
 	case "N":
-		a.jumpComment(-1)
+		a.repeatSearch(false)
 	case "v", "V":
 		a.toggleVisual()
 	case "c":
@@ -853,7 +891,7 @@ func (a *App) handleMouse(msg tea.MouseMsg) {
 		}
 		return
 	}
-	if a.mode == ModeInsert || a.mode == ModeConfirm {
+	if a.mode == ModeInsert || a.mode == ModeConfirm || a.mode == ModeSearch {
 		return
 	}
 	if _, ok := msg.(tea.MouseMotionMsg); ok {
@@ -1227,7 +1265,7 @@ func (a *App) diffPane(height int) []string {
 		row := rows[line.row]
 		bg := rowBG(row)
 		switch {
-		case a.mode == ModeVisual && line.row >= first && line.row <= last:
+		case a.visualActive() && line.row >= first && line.row <= last:
 			bg = bgSelect
 		case line.row == a.cursor && a.focus == FocusDiff:
 			bg = bgCursor
@@ -1285,6 +1323,9 @@ func (a *App) rowSegments(row Row, covered bool, scroll int) []Segment {
 	}
 	gutter := seg(fmt.Sprintf("%5s %5s ", number(row.Old), number(row.New)), fgDim)
 	code := a.codeSegments(row)
+	if re := a.matchPattern(); re != nil {
+		code = highlightMatches(code, row.Text, re)
+	}
 	if scroll > 0 {
 		code = append([]Segment{seg(ellipsis, fgDim)}, dropCells(code, scroll+1)...)
 	}
@@ -1449,13 +1490,16 @@ func (a *App) statusBar() string {
 		hints = "typing a comment"
 	case ModeVisual:
 		hints = "VISUAL  j/k extend  c comment  esc cancel"
+	case ModeSearch:
+		segments := []Segment{seg(" /"+a.searchInput, fgPlain), {Text: " ", BG: bgPrompt}}
+		return renderLine(segments, a.width, bgBar)
 	case ModeConfirm, ModeHelp:
 		hints = ""
 	default:
 		if a.focus == FocusFiles {
-			hints = "? help  S submit  b base  q quit  j/k files  l/enter diff  ]/[ next/prev file  C general comment"
+			hints = "? help  S submit  b base  q quit  / search  j/k files  l/enter diff  ]f/[f next/prev file  C general comment"
 		} else {
-			hints = "? help  S submit  b base  q quit  v select  c comment  dd delete  u undo  j/k ^d/^u gg/G  {/} hunks  ]/[ files  n/N comments  zh/zl scroll"
+			hints = "? help  S submit  b base  q quit  / search  v select  c comment  dd delete  u undo  j/k ^d/^u gg/G  {/} hunks  ]f/[f files  ]c/[c comments  n/N matches  zh/zl scroll"
 		}
 	}
 	if a.pending != "" {

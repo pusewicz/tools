@@ -121,16 +121,16 @@ func TestSubmitRefusedKeepsComments(t *testing.T) {
 	assertEqual(t, len(h.app.comments), 1)
 }
 
-func TestNJumpsBetweenCommentsAcrossFiles(t *testing.T) {
+func TestBracketCJumpsBetweenCommentsAcrossFiles(t *testing.T) {
 	h := newHarness(t, 100, 30,
 		&Comment{Path: "new.txt", From: Key{0, 2}, To: Key{0, 2}, Label: "new.txt:2", Snippet: "+world", Text: "x"},
 		&Comment{Path: "src/a.c", From: Key{0, 11}, To: Key{0, 11}, Label: "src/a.c:11", Snippet: "+t", Text: "y"},
 	)
-	h.press("n")
+	h.press("]", "c")
 	assertEqual(t, [2]int{h.app.fileIndex, h.app.cursor}, [2]int{0, 8})
-	h.press("n")
+	h.press("]", "c")
 	assertEqual(t, [2]int{h.app.fileIndex, h.app.cursor}, [2]int{1, 2})
-	h.press("N")
+	h.press("[", "c")
 	assertEqual(t, [2]int{h.app.fileIndex, h.app.cursor}, [2]int{0, 8})
 }
 
@@ -494,7 +494,7 @@ func TestChangingFileResetsSidewaysScroll(t *testing.T) {
 	h := newHarness(t, 100, 30)
 	h.press("l", "z", "l")
 	assertEqual(t, h.app.hscroll > 0, true)
-	h.press("]")
+	h.press("]", "f")
 	assertEqual(t, h.app.hscroll, 0)
 }
 
