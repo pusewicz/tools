@@ -7,12 +7,16 @@ opened it, even if you move panes or open more of them.
 
 ## Install
 
-Install claude-review first, so that `claude-review` is on your `PATH`. Then
-start Claude Code with the mod:
+From the repository root:
 
 ```sh
-claude --plugin-dir diff-review
+rake install
 ```
+
+This installs claude-review and links this folder into
+`~/.claude/skills/diff-review`. See the [repository README](../README.md#install)
+for details. To try the mod once without installing it, start Claude Code
+with `claude --plugin-dir diff-review`.
 
 ## How it works
 
