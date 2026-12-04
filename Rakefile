@@ -63,4 +63,16 @@ end
   task name => TOOLS.map { "#{it}:#{name}" }
 end
 
+namespace "diff-review" do
+  desc "Validate the diff-review mod"
+  task :lint do
+    sh("claude", "plugin", "validate", "diff-review")
+  end
+
+  desc "Run the diff-review mod tests"
+  task :test do
+    sh("claude", "plugin", "test", "diff-review")
+  end
+end
+
 task default: %i[lint test dev]

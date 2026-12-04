@@ -1,0 +1,9 @@
+{
+  "name": "diff-review",
+  "version": "0.1.0",
+  "description": "Open claude-review in a Rex split and send its review back to this session",
+  "author": {
+    "name": "Piotr Usewicz"
+  },
+  "types": "./types/index.d.ts"
+}
