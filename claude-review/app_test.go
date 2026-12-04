@@ -671,3 +671,54 @@ func TestSendLabelsCommentsFromTheOtherBase(t *testing.T) {
 		}
 	}
 }
+
+func outputHarness(t *testing.T, width int) *harness {
+	t.Helper()
+	h := &harness{t: t, drafts: &memoryDrafts{}, clock: &fakeClock{}}
+	app, err := NewApp(AppOptions{
+		Bases:  headOnly,
+		Load:   staticLoad(sampleDiff),
+		Drafts: h.drafts,
+		Output: "/data/diff-review/0b6f0c2e-7d1a-4c55-9e3b-12ab34cd5678.md",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.app = app
+	h.resize(width, 20)
+	return h
+}
+
+func TestHeaderShowsTheOutputIDAndHoverShowsThePath(t *testing.T) {
+	h := outputHarness(t, 120)
+	header := h.plain()[0]
+	if !strings.HasPrefix(header, " claude-review  3 files changed against HEAD  0 draft comments  ") || !strings.HasSuffix(header, " → 4cd5678 ") {
+		t.Fatalf("header lacks the output id: %q", header)
+	}
+	h.assertFits(120, 20)
+	h.mouse(tea.MouseMotionMsg{X: 115, Y: 0})
+	line := h.plain()[1]
+	if !strings.HasSuffix(line, " /data/diff-review/0b6f0c2e-7d1a-4c55-9e3b-12ab34cd5678.md ") {
+		t.Fatalf("tooltip missing: %q", line)
+	}
+	h.assertFits(120, 20)
+	h.mouse(tea.MouseMotionMsg{X: 10, Y: 0})
+	assertEqual(t, strings.Contains(h.plain()[1], "/data/diff-review"), false)
+}
+
+func TestOutputTooltipFitsANarrowScreen(t *testing.T) {
+	h := outputHarness(t, 40)
+	h.mouse(tea.MouseMotionMsg{X: 35, Y: 0})
+	assertEqual(t, strings.Contains(h.plain()[1], "/data/"), true)
+	h.assertFits(40, 20)
+	h = outputHarness(t, 25)
+	assertEqual(t, strings.Contains(h.plain()[0], "→"), false)
+	h.assertFits(25, 20)
+}
+
+func TestNoOutputNoBadge(t *testing.T) {
+	h := newHarness(t, 120, 20)
+	assertEqual(t, strings.Contains(h.plain()[0], "→"), false)
+	h.mouse(tea.MouseMotionMsg{X: 119, Y: 0})
+	assertEqual(t, h.app.hovered, false)
+}

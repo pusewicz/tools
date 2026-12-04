@@ -125,6 +125,7 @@ func run(args []string) error {
 		BaseNote:    baseNote,
 		Load:        repo.Files,
 		Status:      status,
+		Output:      parsed.output,
 		Drafts:      FileDrafts{Path: filepath.Join(gitDir, "claude-review.json")},
 		Highlighter: NewHighlighter(repo.Source),
 		Send:        sender(parsed),

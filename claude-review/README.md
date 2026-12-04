@@ -71,6 +71,8 @@ or `CLAUDE_REX_BLOCK`. With `--target`, it keeps the drafts and does not send
 when that pane is gone.
 
 `--output FILE` writes the review to `FILE` instead, in one step, and quits.
+The header then shows the last 7 characters of the file name, without its
+extension. Hover over them to see the full path.
 The [diff-review](../diff-review) mod uses it to send the review to the
 Claude session that opened it.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -141,6 +142,9 @@ type App struct {
 	dragFrom      int
 	lastClickRow  int
 	lastClickTime time.Time
+
+	output  string
+	hovered bool
 }
 
 type AppOptions struct {
@@ -149,6 +153,7 @@ type AppOptions struct {
 	BaseNote    string
 	Load        func(ref string) ([]DiffFile, error)
 	Status      string
+	Output      string
 	Drafts      Drafts
 	Send        func(string) error
 	Highlighter *Highlighter
@@ -170,6 +175,7 @@ func NewApp(options AppOptions) (*App, error) {
 		baseNote:     options.BaseNote,
 		load:         options.Load,
 		status:       options.Status,
+		output:       options.Output,
 		drafts:       options.Drafts,
 		comments:     comments,
 		send:         options.Send,
@@ -253,7 +259,7 @@ func (a *App) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (a *App) View() tea.View {
 	view := tea.NewView(a.Render())
 	view.AltScreen = true
-	view.MouseMode = tea.MouseModeCellMotion
+	view.MouseMode = tea.MouseModeAllMotion
 	return view
 }
 
@@ -850,6 +856,10 @@ func (a *App) handleMouse(msg tea.MouseMsg) {
 	if a.mode == ModeInsert || a.mode == ModeConfirm {
 		return
 	}
+	if _, ok := msg.(tea.MouseMotionMsg); ok {
+		x, width := a.outputBadge()
+		a.hovered = width > 0 && mouse.Y == 0 && mouse.X >= x && mouse.X < x+width
+	}
 	area, offset := a.hit(mouse.X, mouse.Y)
 	switch msg.(type) {
 	case tea.MouseWheelMsg:
@@ -1044,6 +1054,10 @@ func (a *App) Render() string {
 	if box != nil {
 		x := max((a.width-ansi.StringWidth(box[0]))/2, 0)
 		overlay(lines, box, x, max((a.height-len(box))/2, 1))
+	} else if a.hovered {
+		tip := truncatePlain(" "+a.output+" ", a.width)
+		x, width := a.outputBadge()
+		overlay(lines, []string{renderLine([]Segment{seg(tip, fgTitle)}, ansi.StringWidth(tip), bgCursor)}, clamp(x+width-ansi.StringWidth(tip), 0, a.width), 1)
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1051,7 +1065,28 @@ func (a *App) Render() string {
 func (a *App) header() string {
 	text := fmt.Sprintf(" claude-review  %d files changed against %s  %d draft %s",
 		len(a.files), a.base().Label, len(a.comments), plural(len(a.comments), "comment"))
-	return renderLine([]Segment{seg(text, fgTitle)}, a.width, bgBar)
+	x, width := a.outputBadge()
+	if width == 0 {
+		return renderLine([]Segment{seg(text, fgTitle)}, a.width, bgBar)
+	}
+	left := renderLine([]Segment{seg(truncatePlain(text, x), fgTitle)}, x, bgBar)
+	return left + renderLine([]Segment{seg(outputBadgeText(a.output), fgKey)}, width, bgBar)
+}
+
+func outputBadgeText(path string) string {
+	id := []rune(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+	return " → " + string(id[max(len(id)-7, 0):]) + " "
+}
+
+func (a *App) outputBadge() (int, int) {
+	if a.output == "" {
+		return 0, 0
+	}
+	width := ansi.StringWidth(outputBadgeText(a.output))
+	if a.width < width+20 {
+		return 0, 0
+	}
+	return a.width - width, width
 }
 
 func (a *App) filesPane(height int) []string {
