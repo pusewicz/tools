@@ -15,6 +15,7 @@ rescue Bundler::GemNotFound
 end
 
 require "fileutils"
+require "find"
 require "json"
 require "open3"
 require "optparse"
@@ -26,7 +27,8 @@ ROOT = File.expand_path("../../..", __dir__)
 OUTPUT = File.join(ROOT, "claude-review/docs/demo.gif")
 BINARY = File.join(ROOT, "build/dev/claude-review")
 FONT_CACHE = File.expand_path("~/Library/Caches/claude-review-demo")
-FONT_DIRS = [File.expand_path("~/Library/Fonts"), "/Library/Fonts"].freeze
+FONT_DIRS = ["~/Library/Fonts", "/Library/Fonts", "~/.local/share/fonts", "/usr/local/share/fonts",
+             "/usr/share/fonts"].map { |dir| File.expand_path(dir) }.freeze
 
 FONTS = {
   iosevka: {
@@ -265,7 +267,9 @@ def palette
 end
 
 def installed_font(file, cask)
-  path = FONT_DIRS.map { |dir| File.join(dir, file) }.find { |candidate| File.exist?(candidate) }
+  path = FONT_DIRS.select { |dir| File.directory?(dir) }.lazy.filter_map do |dir|
+    Find.find(dir).find { |candidate| File.basename(candidate) == file }
+  end.first
   path || abort("#{file} is missing: brew install --cask #{cask}")
 end
 
@@ -301,7 +305,7 @@ def painter(style)
                     line_height: style.fetch(:line_height), font_size: style.fetch(:font_size),
                     padding: PADDING, title_bar: TITLE_BAR, background: BACKGROUND, foreground: FOREGROUND,
                     antialias: style.fetch(:antialias), fonts: font_paths(style.fetch(:font)),
-                    fallback_fonts: font_paths(FALLBACK_FONT))
+                    fallback_fonts: -> { font_paths(FALLBACK_FONT) })
 end
 
 def parse(vt)
@@ -325,7 +329,7 @@ class Terminal
     created = JSON.parse(run!("rex", "new", "claude-review-demo-#{Process.pid}", "--json"))
     session = created.fetch("session_id")
     window = JSON.parse(run!("rex", "window", "new", "review", "-s", session, "-c", repo,
-                             "--shell=none", "--json", "--", BINARY))
+                             "--shell=none", "--env", "COLORTERM=truecolor", "--json", "--", BINARY))
     terminal = new(session, window.fetch("block_ids").first)
     terminal.resize
     terminal
@@ -382,7 +386,8 @@ class Terminal
 end
 
 def record(terminal)
-  previous = terminal.settle(nil)
+  previous = terminal.settle(wait_for_start(terminal))
+  expect_colors(previous)
   frames = [[previous, 0]]
   STORY.each do |step|
     step.fetch(:type, "").scan(/.{1,3}/m).each do |chunk|
@@ -400,6 +405,23 @@ def record(terminal)
     expect(previous, step[:expect]) if step[:expect]
   end
   frames
+end
+
+def wait_for_start(terminal)
+  deadline = Time.now + 15
+  loop do
+    vt = terminal.capture
+    return vt if parse(vt).text.include?("files changed against")
+    abort "claude-review did not start:\n#{parse(vt).text}" if Time.now > deadline
+
+    pause(0.1)
+  end
+end
+
+def expect_colors(vt)
+  return if vt.include?("\e[48;2;")
+
+  abort "the capture has no 24-bit colors: claude-review did not detect a true-color terminal"
 end
 
 def expect(vt, text)
