@@ -7,3 +7,4 @@
 - Highlighter cache keyed by (ref, path, old); `Reset()` on base switch.
 - Drafts: `<git-dir>/claude-review.json` (per worktree, since `rev-parse --git-dir` is worktree-specific).
 - Send: `--output FILE` → atomic write (temp+rename) then quit; else paste via `rex send` bracketed paste to `--target BLOCK` (verified alive via `rex block inspect`), `CLAUDE_REX_BLOCK`, or the single sibling pane.
+- With `--output`, header ends with a badge (last 7 chars of the file name without extension = session UUID tail); hover shows full path on row 1. Hover needs `tea.MouseModeAllMotion`; hit test shared via `outputBadge()`. Badge hidden below ~30 columns.
