@@ -3,6 +3,8 @@
 Review your changes in the terminal, comment on lines, and send
 all comments to Claude Code as one message.
 
+![claude-review: comment on a diff and send the review to Claude](docs/demo.gif)
+
 It runs in [Rex](https://www.superlogical.com/rex). It sends the review to the
 other pane in the same tab, which must run Claude Code.
 
