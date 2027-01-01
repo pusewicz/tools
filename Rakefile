@@ -1,10 +1,16 @@
+require "open3"
 require "rake/clean"
 
 BUILD_DIR = File.expand_path("build", __dir__)
 INSTALL_DIR = File.expand_path(ENV.fetch("INSTALL_DIR", "~/.local/bin"))
 MOD_DIR = File.expand_path("diff-review", __dir__)
-MOD_LINK = File.join(File.expand_path(ENV.fetch("CLAUDE_CONFIG_DIR", "~/.claude")), "skills", "diff-review")
+CLAUDE_DIR = File.expand_path(ENV.fetch("CLAUDE_CONFIG_DIR", "~/.claude"))
+AGENTS_DIR = File.expand_path(ENV.fetch("AGENTS_CONFIG_DIR", "~/.agents"))
+MOD_LINK = File.join(CLAUDE_DIR, "skills", "diff-review")
 TOOLS = FileList["*/go.mod"].pathmap("%d")
+UPLOAD_SCRIPT = "screenshot-upload/screenshot-upload"
+UPLOAD_SKILL_DIR = File.expand_path("screenshot-upload/skill", __dir__)
+UPLOAD_SKILL_LINKS = [AGENTS_DIR, CLAUDE_DIR].map { File.join(it, "skills", "screenshot-upload") }
 
 PROFILES = {
   dev: [],
@@ -15,6 +21,20 @@ CLOBBER.include(BUILD_DIR)
 
 def go(tool, *args, env: {})
   sh(env, "go", *args, chdir: tool)
+end
+
+def link_folder(target, path)
+  if File.symlink?(path)
+    rm(path)
+  elsif File.exist?(path)
+    abort("#{path} exists and is not a link: remove it first")
+  end
+  mkdir_p(File.dirname(path))
+  ln_s(target, path)
+end
+
+def unlink_folder(target, path)
+  rm(path) if File.symlink?(path) && File.readlink(path) == target
 end
 
 def sources(tool)
@@ -78,24 +98,45 @@ namespace "diff-review" do
 
   desc "Link the diff-review mod into Claude Code and install claude-review"
   task install: "claude-review:install" do
-    if File.symlink?(MOD_LINK)
-      rm(MOD_LINK)
-    elsif File.exist?(MOD_LINK)
-      abort("#{MOD_LINK} exists and is not a link: remove it first")
-    end
-    mkdir_p(File.dirname(MOD_LINK))
-    ln_s(MOD_DIR, MOD_LINK)
+    link_folder(MOD_DIR, MOD_LINK)
     puts("Start a new Claude Code session, or run /reload-plugins, to load diff-review@skills-dir")
   end
 
   desc "Remove the diff-review mod link"
   task :uninstall do
-    rm(MOD_LINK) if File.symlink?(MOD_LINK) && File.readlink(MOD_LINK) == MOD_DIR
+    unlink_folder(MOD_DIR, MOD_LINK)
   end
 end
 
-task install: "diff-review:install"
-task lint: "diff-review:lint"
-task test: "diff-review:test"
+namespace "screenshot-upload" do
+  desc "Check the syntax of screenshot-upload"
+  task :lint do
+    FileList[UPLOAD_SCRIPT, "screenshot-upload/tests/*.rb"].each do |path|
+      output, status = Open3.capture2e("ruby", "-wc", path)
+      abort("#{path}: #{output}") unless status.success? && output.strip == "Syntax OK"
+    end
+  end
+
+  desc "Run the screenshot-upload tests"
+  task :test do
+    ruby("screenshot-upload/tests/screenshot_upload_test.rb")
+  end
+
+  desc "Install screenshot-upload into #{INSTALL_DIR} and link its skill"
+  task :install do
+    mkdir_p(INSTALL_DIR)
+    install(UPLOAD_SCRIPT, INSTALL_DIR, mode: 0o755)
+    UPLOAD_SKILL_LINKS.each { link_folder(UPLOAD_SKILL_DIR, it) }
+  end
+
+  desc "Remove the screenshot-upload skill links"
+  task :uninstall do
+    UPLOAD_SKILL_LINKS.each { unlink_folder(UPLOAD_SKILL_DIR, it) }
+  end
+end
+
+task install: %w[diff-review:install screenshot-upload:install]
+task lint: %w[diff-review:lint screenshot-upload:lint]
+task test: %w[diff-review:test screenshot-upload:test]
 
 task default: %i[lint test dev]

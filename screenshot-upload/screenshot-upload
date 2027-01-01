@@ -1,0 +1,215 @@
+#!/usr/bin/env -S ruby --disable=gems
+# frozen_string_literal: true
+
+require "rbconfig"
+require "digest"
+require "json"
+require "net/http"
+require "open3"
+require "openssl"
+require "securerandom"
+require "uri"
+
+CONFIG_PATH = ENV.fetch("SCREENSHOT_UPLOAD_CONFIG", File.expand_path("~/.config/screenshot-upload/config.json"))
+CONFIG_FORMATS = {
+  "endpoint" => %r{\A(https://\h{32}(\.(eu|us|fedramp))?\.r2\.cloudflarestorage\.com|http://127\.0\.0\.1:\d+)/?\z},
+  "bucket" => /\A[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\z/,
+  "public_url" => %r{\Ahttps://[a-z0-9.-]+/?\z},
+  "access_key_id" => /\A\h{32}\z/
+}.freeze
+KEYCHAIN_SERVICE = "screenshot-upload-r2"
+SECRET_VARIABLE = "SCREENSHOT_UPLOAD_SECRET_ACCESS_KEY"
+REGION = "auto"
+SERVICE = "s3"
+MAX_BYTES = 100 * 1024 * 1024
+MAX_TOTAL_BYTES = 500 * 1024 * 1024
+MAX_FILES = 1000
+USAGE = "Usage: screenshot-upload FILE...\n       screenshot-upload [--as NAME/NAME] DIRECTORY"
+PLACE_FORMAT = %r{\A[a-z0-9][a-z0-9._-]*(/[a-z0-9][a-z0-9._-]*)+\z}
+SECRET_NAMES = /\A\.|credential|secret|\Aid_(rsa|dsa|ecdsa|ed25519)|\.(pem|key|p8|p12|pfx|keychain|keychain-db|mobileprovision)\z/i
+TYPES = {
+  ".html" => "text/html; charset=utf-8", ".css" => "text/css; charset=utf-8", ".js" => "text/javascript; charset=utf-8",
+  ".mjs" => "text/javascript; charset=utf-8", ".json" => "application/json", ".wasm" => "application/wasm",
+  ".txt" => "text/plain; charset=utf-8", ".log" => "text/plain; charset=utf-8", ".md" => "text/plain; charset=utf-8",
+  ".csv" => "text/csv; charset=utf-8", ".xml" => "application/xml", ".pdf" => "application/pdf",
+  ".png" => "image/png", ".jpg" => "image/jpeg", ".jpeg" => "image/jpeg", ".gif" => "image/gif", ".webp" => "image/webp",
+  ".avif" => "image/avif", ".svg" => "image/svg+xml", ".ico" => "image/x-icon",
+  ".mp4" => "video/mp4", ".webm" => "video/webm", ".mov" => "video/quicktime",
+  ".wav" => "audio/wav", ".mp3" => "audio/mpeg", ".ogg" => "audio/ogg", ".flac" => "audio/flac",
+  ".woff2" => "font/woff2", ".woff" => "font/woff", ".ttf" => "font/ttf", ".zip" => "application/zip", ".gz" => "application/gzip"
+}.freeze
+IMAGES = %w[.png .jpg .jpeg .gif .webp .avif .svg].freeze
+PNG_SIGNATURE = "\x89PNG\r\n\x1A\n".b.freeze
+PNG_CHUNKS = %w[
+  IHDR PLTE IDAT IEND tRNS gAMA cHRM sRGB iCCP cICP sBIT bKGD pHYs acTL fcTL fdAT
+].freeze
+
+def hmac(key, data)
+  OpenSSL::HMAC.digest("SHA256", key, data)
+end
+
+def clean_png(path, data)
+  abort "Not a PNG image: #{path}" unless data.start_with?(PNG_SIGNATURE)
+
+  output = PNG_SIGNATURE.dup
+  offset = PNG_SIGNATURE.bytesize
+  type = nil
+  until type == "IEND"
+    header = data.byteslice(offset, 8)
+    abort "Damaged PNG image: #{path}" if header.nil? || header.bytesize < 8
+    length, type = header.unpack("Na4")
+    size = length + 12
+    abort "Damaged PNG image: #{path}" if offset + size > data.bytesize
+    abort "Damaged PNG image: #{path}" if offset == PNG_SIGNATURE.bytesize && type != "IHDR"
+    output << data.byteslice(offset, size) if PNG_CHUNKS.include?(type)
+    offset += size
+  end
+  output
+end
+
+def refuse_secret(path)
+  abort "The name looks like a secret or a hidden file: #{path}" if File.basename(path).match?(SECRET_NAMES)
+end
+
+def read_file(path)
+  stat = File.lstat(path)
+  abort "Not a regular file: #{path}" unless stat.file?
+  abort "Larger than #{MAX_BYTES / 1024 / 1024} MB: #{path}" if stat.size > MAX_BYTES
+  refuse_secret(path)
+  data = File.binread(path)
+  File.extname(path).downcase == ".png" ? clean_png(path, data) : data
+rescue SystemCallError => e
+  abort "Cannot read #{path}: #{e.class}"
+end
+
+def content_type(path)
+  TYPES.fetch(File.extname(path).downcase, "application/octet-stream")
+end
+
+def title_of(path)
+  name = File.basename(path, File.extname(path)).dup.force_encoding(Encoding::UTF_8).scrub("")
+  name.gsub(/[^\p{Alnum} ._-]/, " ").squeeze(" ").strip
+end
+
+def files_in(directory)
+  entries = Dir.glob("**/*", File::FNM_DOTMATCH, base: directory).reject { |name| [".", ".DS_Store"].include?(File.basename(name)) }
+  entries.each do |name|
+    path = File.join(directory, name)
+    refuse_secret(path)
+    stat = File.lstat(path)
+    abort "Not a regular file or directory: #{path}" unless stat.file? || stat.directory?
+  end
+  files = entries.select { |name| File.file?(File.join(directory, name)) }
+  abort "No files in #{directory}" if files.empty?
+  abort "More than #{MAX_FILES} files in #{directory}" if files.size > MAX_FILES
+  total = files.sum { |name| File.size(File.join(directory, name)) }
+  abort "Larger than #{MAX_TOTAL_BYTES / 1024 / 1024} MB: #{directory}" if total > MAX_TOTAL_BYTES
+  files.sort_by { |name| [name.end_with?(".html") ? 1 : 0, name] }
+end
+
+def escape_path(path)
+  path.split("/").map { |part| part.b.gsub(/[^A-Za-z0-9._~-]/n) { |byte| format("%%%02X", byte.ord) } }.join("/")
+end
+
+$stdout.sync = true
+place = nil
+paths = ARGV.dup
+if paths.first == "--as"
+  paths.shift
+  place = paths.shift.to_s
+  abort "The name must have two or more parts of small letters, digits, dots, - and _: #{place}" unless place.match?(PLACE_FORMAT)
+end
+abort USAGE if paths.empty? || paths.any? { |path| path.start_with?("-") }
+abort USAGE if place && !(paths.size == 1 && File.directory?(paths.first))
+
+uploads = paths.flat_map do |path|
+  if File.directory?(path) && !File.symlink?(path)
+    refuse_secret(File.expand_path(path))
+    prefix = place || SecureRandom.hex(16)
+    names = files_in(path)
+    shown = names.include?("index.html") ? ["index.html"] : names
+    names.map do |name|
+      { path: File.join(path, name), body: read_file(File.join(path, name)), type: content_type(name),
+        key: "#{prefix}/#{name}", cache: "public, no-cache, no-transform",
+        link: shown.include?(name) ? ->(url) { "[#{title_of(name == "index.html" ? File.expand_path(path) : name)}](#{url})" } : nil }
+    end
+  else
+    extension = File.extname(path).downcase
+    abort "Bad file extension: #{path}" unless extension.match?(/\A(\.[a-z0-9]{1,12})?\z/)
+    mark = IMAGES.include?(extension) ? "!" : ""
+    [{ path: path, body: read_file(path), type: content_type(path), key: "#{SecureRandom.hex(16)}#{extension}",
+       cache: "public, max-age=300", link: ->(url) { "#{mark}[#{title_of(path)}](#{url})" } }]
+  end
+end
+
+begin
+  config = JSON.parse(File.read(CONFIG_PATH))
+rescue SystemCallError, JSON::ParserError => e
+  abort "Cannot read #{CONFIG_PATH}: #{e.class}"
+end
+abort "Invalid config: #{CONFIG_PATH}" unless config.is_a?(Hash)
+CONFIG_FORMATS.each do |name, format|
+  abort "Missing or invalid #{name} in #{CONFIG_PATH}" unless config[name].to_s.match?(format)
+end
+
+access_key_id = config["access_key_id"]
+secret = ENV[SECRET_VARIABLE]
+origin = SECRET_VARIABLE
+if secret.nil?
+  origin = "Keychain item #{KEYCHAIN_SERVICE}"
+  secret, _, status = Open3.capture3(
+    "/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-a", access_key_id, "-w"
+  )
+  unless status.success?
+    abort "Cannot read keychain item #{KEYCHAIN_SERVICE}: security exit status #{status.exitstatus} (44 means not found)"
+  end
+end
+secret = secret.chomp
+abort "#{origin} is not a 64-character Secret Access Key" unless secret.match?(/\A\h{64}\z/)
+
+endpoint = URI(config["endpoint"])
+host = endpoint.port == endpoint.default_port ? endpoint.host : "#{endpoint.host}:#{endpoint.port}"
+
+uploads.each do |upload|
+  key = escape_path(upload[:key])
+  request_path = "/#{config["bucket"]}/#{key}"
+  timestamp = Time.now.utc.strftime("%Y%m%dT%H%M%SZ")
+  date = timestamp[0, 8]
+  payload_hash = Digest::SHA256.hexdigest(upload[:body])
+
+  headers = {
+    "cache-control" => upload[:cache],
+    "content-type" => upload[:type],
+    "host" => host,
+    "x-amz-content-sha256" => payload_hash,
+    "x-amz-date" => timestamp
+  }
+  signed_headers = headers.keys.join(";")
+  canonical_headers = headers.map { |name, value| "#{name}:#{value}\n" }.join
+  canonical_request = ["PUT", request_path, "", canonical_headers, signed_headers, payload_hash].join("\n")
+
+  scope = "#{date}/#{REGION}/#{SERVICE}/aws4_request"
+  string_to_sign = ["AWS4-HMAC-SHA256", timestamp, scope, Digest::SHA256.hexdigest(canonical_request)].join("\n")
+  signing_key = hmac(hmac(hmac(hmac("AWS4#{secret}", date), REGION), SERVICE), "aws4_request")
+  signature = OpenSSL::HMAC.hexdigest("SHA256", signing_key, string_to_sign)
+
+  request = Net::HTTP::Put.new(request_path)
+  headers.each { |name, value| request[name] = value }
+  request["authorization"] =
+    "AWS4-HMAC-SHA256 Credential=#{access_key_id}/#{scope}, SignedHeaders=#{signed_headers}, Signature=#{signature}"
+  request.body = upload[:body]
+
+  begin
+    response = Net::HTTP.start(
+      endpoint.host, endpoint.port, use_ssl: endpoint.scheme == "https", open_timeout: 15, read_timeout: 120, write_timeout: 120
+    ) { |http| http.request(request) }
+  rescue StandardError => e
+    abort "Upload failed for #{upload[:path]}: #{e.class}"
+  end
+  unless response.is_a?(Net::HTTPSuccess)
+    code = response.body.to_s[%r{<Code>(\w+)</Code>}, 1]
+    abort "Upload failed for #{upload[:path]}: HTTP #{response.code} #{code}".strip
+  end
+
+  puts upload[:link].call("#{config["public_url"].chomp("/")}/#{key}") if upload[:link]
+end

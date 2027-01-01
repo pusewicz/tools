@@ -11,10 +11,12 @@ A collection of small, independent tools, one per top-level folder:
 - `diff-review`: a Claude Code mod (a TypeScript hooks module) that adds
   `/diff-review`. It opens `claude-review --output FILE` in a Rex split and
   submits the file to the session that opened it.
+- `screenshot-upload`: a Ruby script without gems that uploads files to
+  Cloudflare R2 and prints Markdown links.
 
 The `Rakefile` finds Go tools by `*/go.mod`, so a new Go tool folder gets the
-Rake tasks automatically. The mod has its own `diff-review` namespace, which
-the top-level `lint`, `test` and `install` tasks include.
+Rake tasks automatically. `diff-review` and `screenshot-upload` have their own
+namespaces, which the top-level `lint`, `test` and `install` tasks include.
 
 ## Commands
 
@@ -28,11 +30,16 @@ Run from the repository root:
 - `rake <tool>:test`, `rake <tool>:lint`, `rake <tool>:dev`: one Go tool
 - `rake diff-review:lint`, `rake diff-review:test`: `claude plugin validate
   --strict` (type errors fail it) and `claude plugin test`
+- `rake screenshot-upload:lint`, `rake screenshot-upload:test`: `ruby -wc` and
+  Minitest against a local server
 - `rake release`: stripped builds
-- `rake install`: release binaries into `INSTALL_DIR` (default
-  `~/.local/bin`), and a link from `$CLAUDE_CONFIG_DIR/skills/diff-review`
-  (default `~/.claude`) to the mod folder, which Claude Code loads as
-  `diff-review@skills-dir`. Set both variables to scratch folders to test it.
+- `rake install`: release binaries and a copy of `screenshot-upload` into
+  `INSTALL_DIR` (default `~/.local/bin`), and a link from
+  `$CLAUDE_CONFIG_DIR/skills/diff-review` (default `~/.claude`) to the mod
+  folder, which Claude Code loads as `diff-review@skills-dir`. It also links
+  `screenshot-upload/skill` into the `skills` folders of `$CLAUDE_CONFIG_DIR`
+  and `$AGENTS_CONFIG_DIR` (default `~/.agents`). Set all three variables to
+  scratch folders to test it.
 - `rake -T`: all tasks
 
 Builds go to `build/dev/` and `build/release/` with `CGO_ENABLED=0`. Go lint
@@ -75,3 +82,13 @@ easy to get wrong:
 - `$.command.run` needs `origin` and `presentation`.
 
 The mod needs a `claude-review` on `PATH` that supports `--output`.
+
+## screenshot-upload
+
+The script runs with `--disable=gems`, so it can use only the standard library.
+Its agent skill is `screenshot-upload/skill/SKILL.md`: update it when the
+options, limits or error messages change.
+
+Tests set `SCREENSHOT_UPLOAD_CONFIG` and `SCREENSHOT_UPLOAD_SECRET_ACCESS_KEY`
+and use an `http://127.0.0.1:PORT` endpoint. Never test with a real upload: it is
+public.
